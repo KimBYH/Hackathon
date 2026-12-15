@@ -16,6 +16,9 @@
 /*.jpeg
 /*.heic
 
+### 문서(.md)는 로컬에만 둔다 ###
+*.md
+
 ### 설치·빌드 결과물 ###
 node_modules/
 .venv/
