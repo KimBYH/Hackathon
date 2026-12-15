@@ -70,16 +70,91 @@ def test_schema_rejects(data, occasion):
         _check(data, occasion)
 
 
-def test_selected_mode_styles_must_be_in_prefs():
-    with pytest.raises(ValueError):
-        _check(OK, style_prefs=["amekaji", "minimal"])  # dandy가 섞임
-    _check(OK, style_prefs=["amekaji", "minimal", "dandy"])
+def _sets(*pairs):
+    """(occasion, style) 3쌍으로 코디를 바꾼 응답"""
+    return _broken(lambda d: d.update(outfits=[_outfit(o, s, "keep") for o, s in pairs]))
 
 
-def test_selected_mode_clears_role():
-    r = CoordiResponse.model_validate(OK)
-    check_against_request(r, "work", ["amekaji", "minimal", "dandy"])
+@pytest.mark.parametrize("prefs,extra,pairs,kinds", [
+    # 힙합 1개 → 힙합 코디 1 + 상황 코디 2
+    (["hiphop"], ["date", "weekend"], [("daily", "hiphop"), ("date", "minimal"), ("weekend", "casual")],
+     ["style", "occasion", "occasion"]),
+    # 힙합·스트리트 → 스타일 코디 2 + 상황 코디 1
+    (["hiphop", "street"], ["weekend"], [("daily", "hiphop"), ("daily", "street"), ("weekend", "dandy")],
+     ["style", "style", "occasion"]),
+    # 3개 → 스타일 코디만
+    (["minimal", "hiphop", "street"], [], [("daily", "minimal"), ("daily", "hiphop"), ("daily", "street")],
+     ["style", "style", "style"]),
+])
+def test_selected_mode_styles_first_then_occasion_looks(prefs, extra, pairs, kinds):
+    r = CoordiResponse.model_validate(_sets(*pairs))
+    check_against_request(r, "daily", prefs, extra_occasions=extra)
+    assert [o.kind for o in r.outfits] == kinds
     assert all(o.role is None for o in r.outfits)
+
+
+@pytest.mark.parametrize("prefs,extra,pairs", [
+    (["hiphop"], ["date", "weekend"], [("daily", "street"), ("date", "minimal"), ("weekend", "casual")]),  # 고른 스타일 아님
+    (["hiphop"], ["date", "weekend"], [("daily", "hiphop"), ("work", "minimal"), ("weekend", "casual")]),  # 상황 코디 상황 틀림
+    (["hiphop", "street"], ["weekend"], [("daily", "street"), ("daily", "hiphop"), ("weekend", "dandy")]),  # 순서 바뀜
+    (["hiphop", "street"], ["weekend"], [("daily", "hiphop"), ("date", "street"), ("weekend", "dandy")]),  # 스타일 코디 상황 틀림
+    (["hiphop"], ["date"], [("daily", "hiphop"), ("date", "minimal"), ("weekend", "casual")]),  # 칸 수 불일치
+    (["minimal", "hiphop", "street"], [], [("daily", "minimal"), ("daily", "hiphop"), ("daily", "dandy")]),
+])
+def test_selected_mode_rejects(prefs, extra, pairs):
+    with pytest.raises(ValueError):
+        check_against_request(CoordiResponse.model_validate(_sets(*pairs)), "daily", prefs, extra_occasions=extra)
+
+
+def test_auto_mode_clears_kind():
+    r = CoordiResponse.model_validate(_broken(lambda d: d["outfits"][0].update(kind="style")))
+    check_against_request(r, "work", None)
+    assert all(o.kind is None for o in r.outfits)
+
+
+def test_pick_extra_occasions():
+    import random
+    from schemas import EXTRA_OCCASION_POOL
+    assert gc.pick_extra_occasions([]) == [] and gc.pick_extra_occasions(None) == []
+    assert gc.pick_extra_occasions(["a", "b", "c"]) == []
+    for prefs, n in ((["hiphop"], 2), (["hiphop", "street"], 1)):
+        seen = set()
+        for seed in range(30):
+            got = gc.pick_extra_occasions(prefs, random.Random(seed))
+            assert len(got) == n and len(set(got)) == n and set(got) <= set(EXTRA_OCCASION_POOL)
+            seen.update(got)
+        assert seen == set(EXTRA_OCCASION_POOL)  # 매번 같은 상황으로 고정되지 않는다
+
+
+def test_prompt_selected_mode_lists_sets():
+    p = gc.build_prompt("male", "daily", None, ["hiphop"], extra_occasions=["date", "weekend"])
+    assert "1세트 (고른 스타일): style=hiphop(힙합), occasion=daily" in p
+    assert "2세트 (AI 맞춤 추천): occasion=date(데이트)" in p
+    assert "3세트 (AI 맞춤 추천): occasion=weekend(주말 나들이)" in p
+    assert "나머지 2세트는" not in p and "{" not in p
+    p = gc.build_prompt("male", "daily", None, ["minimal", "hiphop", "street"], extra_occasions=[])
+    assert "3세트 (고른 스타일): style=street(스트리트)" in p and "AI 맞춤 추천): occasion" not in p
+    avatar = gc.build_prompt("male", "daily", 175, ["hiphop"], avatar={"build": "slim", "skin": "pale"},
+                             extra_occasions=["date", "daily"])
+    assert "1세트 (고른 스타일): style=hiphop(힙합)" in avatar and "3세트 (AI 맞춤 추천): occasion=daily" in avatar
+    assert 'occasion은 "daily"이고, 나머지 2세트는' in gc.build_prompt("male", "daily")
+
+
+def test_request_uses_same_extra_occasions_on_retry(monkeypatch):
+    """선택 모드: 서버가 고른 상황을 프롬프트와 검사에 같이 쓰고, 재시도해도 바꾸지 않는다."""
+    picks = []
+    monkeypatch.setattr(gc, "pick_extra_occasions", lambda prefs: picks.append(1) or ["date", "weekend"])
+    good = json.dumps(_sets(("daily", "hiphop"), ("date", "minimal"), ("weekend", "casual")))
+    wrong = json.dumps(_sets(("daily", "hiphop"), ("work", "minimal"), ("weekend", "casual")))
+    monkeypatch.setenv("GEMINI_TIMEOUT_SEC", "25")
+    monkeypatch.setenv("GEMINI_MODEL", "primary")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "")
+    fake = _FakeClient([wrong, good])
+    monkeypatch.setattr(gc, "_client", lambda: fake)
+    res = asyncio.run(gc.request_coordi(body=b"x", body_mime="image/png", face=None, face_mime=None,
+                                        gender="male", occasion="daily", height_cm=None, style_prefs=["hiphop"]))
+    assert fake.calls == 2 and len(picks) == 1
+    assert [o.kind for o in res.outfits] == ["style", "occasion", "occasion"]
 
 
 def test_skin_tone_optional():
@@ -112,7 +187,7 @@ def test_prompt_defaults_and_labels():
     p = gc.build_prompt("female", "work", 165, ["minimal", "classic"], has_face=True)
     assert "성별: 여성 / 키: 165cm / 몸무게: 미입력 / 선호 스타일: 미니멀, 클래식 / 상황: 출근" in p
     assert "두 번째 이미지는 얼굴 정면 사진" in p
-    assert "선호 스타일(minimal, classic) 안에서만" in p and "keep, extend, try" not in p
+    assert "선호 스타일(minimal, classic)은 규칙 4에서" in p and "keep, extend, try" not in p
 
 
 def test_style_labels_match_schema():

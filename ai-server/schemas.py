@@ -21,6 +21,11 @@ StylePref = Literal[
 # 선호 스타일을 고르지 않았을 때(AI 추천) 세트별 역할: 지금 스타일 유지 / 조금 변화 / 새 시도
 Role = Literal["keep", "extend", "try"]
 AUTO_ROLES: tuple[str, ...] = ("keep", "extend", "try")
+# 선호 스타일을 골랐을 때 세트 종류: 고른 스타일 코디 / 남은 칸을 채우는 상황 코디(AI 맞춤 추천)
+OutfitKind = Literal["style", "occasion"]
+# 상황 코디의 상황은 서버가 이 중에서 겹치지 않게 랜덤으로 고른다 (주말 나들이·데이트·데일리)
+EXTRA_OCCASION_POOL: tuple[str, ...] = ("weekend", "date", "daily")
+OUTFIT_COUNT = 3
 
 GENDERS: tuple[str, ...] = Gender.__args__
 OCCASIONS: tuple[str, ...] = Occasion.__args__
@@ -98,6 +103,8 @@ class Outfit(BaseModel):
     style: StylePref
     # AI 추천 모드(선호 스타일 없음)에서만 채운다. 선호 스타일을 골랐으면 null.
     role: Optional[Role] = None
+    # 선호 스타일을 골랐을 때만 서버가 채운다(AI가 쓴 값은 덮어쓴다). AI 추천 모드와 예전 기록은 null.
+    kind: Optional[OutfitKind] = None
     items: list[Item] = Field(min_length=3, max_length=5)
     reason: str
     # 6단계: 이 코디 스타일을 국내 온라인 쇼핑몰에서 찾을 때 참고할 브랜드 1~3개 (특정 상품이 아님)
@@ -143,8 +150,11 @@ def check_against_request(
     body_concern: str | None = None,
     feels_like_c: int | None = None,
     weight_kg: int | None = None,
+    extra_occasions: list[str] | None = None,
 ) -> None:
-    """요청 값에 따라 달라지는 규칙. 어기면 ValueError → 재시도 대상."""
+    """요청 값에 따라 달라지는 규칙. 어기면 ValueError → 재시도 대상.
+    선호 스타일을 골랐으면 앞쪽 세트는 고른 스타일을 순서대로 1개씩(상황은 요청 값),
+    남은 세트는 extra_occasions의 상황 코디다. 스타일 3개면 extra_occasions는 비어 있다."""
     if not res.valid:
         return
     assert res.outfits is not None and res.analysis is not None
@@ -167,21 +177,34 @@ def check_against_request(
         raise ValueError(
             f"첫 세트 occasion이 요청 값과 다르다: {res.outfits[0].occasion} != {occasion}"
         )
-    if any(o.occasion == occasion for o in res.outfits[1:]):
-        raise ValueError("나머지 2세트는 요청과 다른 occasion이어야 한다")
-
     if style_prefs:
-        # 선택 모드: 모든 세트가 고른 스타일 안에서 나와야 한다.
-        outside = [o.style for o in res.outfits if o.style not in style_prefs]
-        if outside:
-            raise ValueError(f"선택하지 않은 스타일이 섞였다: {outside}")
+        # 선택 모드: 스타일 코디(고른 순서대로) → 상황 코디(AI 맞춤 추천)
+        extra = list(extra_occasions or [])
+        if len(style_prefs) + len(extra) != len(res.outfits):
+            raise ValueError(f"스타일 {len(style_prefs)}개 + 상황 {len(extra)}개가 세트 수와 다르다")
+        for i, pref in enumerate(style_prefs):
+            o = res.outfits[i]
+            if o.style != pref:
+                raise ValueError(f"{i + 1}번째 세트 스타일이 {pref}가 아니다: {o.style}")
+            if o.occasion != occasion:
+                raise ValueError(f"{i + 1}번째 세트 occasion이 요청 값이 아니다: {o.occasion}")
+            o.kind = "style"
+        for j, occ in enumerate(extra):
+            o = res.outfits[len(style_prefs) + j]
+            if o.occasion != occ:
+                raise ValueError(f"{len(style_prefs) + j + 1}번째 세트 occasion이 {occ}가 아니다: {o.occasion}")
+            o.kind = "occasion"
         for o in res.outfits:
             o.role = None
     else:
-        # AI 추천 모드: 유지 → 조금 변화 → 새 시도 순서
+        # AI 추천 모드: 첫 세트만 요청 상황, 나머지는 다른 상황. 유지 → 조금 변화 → 새 시도 순서
+        if any(o.occasion == occasion for o in res.outfits[1:]):
+            raise ValueError("나머지 2세트는 요청과 다른 occasion이어야 한다")
         roles = tuple(o.role for o in res.outfits)
         if roles != AUTO_ROLES:
             raise ValueError(f"role 순서가 keep, extend, try가 아니다: {roles}")
+        for o in res.outfits:
+            o.kind = None
 
 
 # ---------- 3단계: 아바타(사진 없이) 분석 ----------

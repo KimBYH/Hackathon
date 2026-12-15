@@ -10,6 +10,7 @@ SDK 자체 재시도는 끈다. 켜 두면 SDK가 503을 혼자 계속 재시도
 import asyncio
 import logging
 import os
+import random
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -19,7 +20,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import ValidationError
 
-from schemas import CoordiResponse, SkinTone, check_against_request
+from schemas import EXTRA_OCCASION_POOL, OUTFIT_COUNT, CoordiResponse, SkinTone, check_against_request
 
 log = logging.getLogger("ai.gemini")
 
@@ -63,9 +64,39 @@ STYLE_LABELS = {
 }
 
 STYLE_RULE_SELECTED = (
-    "사용자가 고른 선호 스타일({codes}) 안에서만 3세트의 style을 고른다. "
-    "여러 개를 골랐다면 골고루 나눈다. role은 모두 null로 둔다."
+    "사용자가 고른 선호 스타일({codes})은 규칙 4에서 '고른 스타일'로 정한 세트에 그대로 쓴다. "
+    "'AI 맞춤 추천' 세트는 선호 스타일에 얽매이지 말고 체형과 그 상황에 가장 잘 어울리는 스타일로 고른다. "
+    "role과 kind는 모두 null로 둔다."
 )
+# 규칙 4: 세트 구성. AI 추천 모드는 상황 3가지, 선택 모드는 고른 스타일 → 남은 칸만 상황 코디
+OUTFIT_RULE_AUTO = (
+    '코디는 정확히 3세트. 첫 세트의 occasion은 "{occasion}"이고, 나머지 2세트는\n'
+    '   "{occasion}"이 아닌 서로 다른 occasion으로 고른다.'
+)
+OUTFIT_RULE_SELECTED_HEAD = "코디는 정확히 3세트이고, 아래 순서와 style·occasion 값을 그대로 따른다."
+OUTFIT_RULE_SELECTED_TAIL = "   세트끼리 같은 아이템 조합을 반복하지 않는다."
+
+
+def pick_extra_occasions(style_prefs: list[str] | None, rng: random.Random | None = None) -> list[str]:
+    """선호 스타일을 고르고 남은 칸 수만큼 상황 코디의 상황을 겹치지 않게 랜덤으로 고른다.
+    AI에 맡기면 매번 같은 상황을 고르기 쉬워서 서버가 정한다. 스타일을 안 골랐으면 빈 목록(AI 추천 모드)."""
+    if not style_prefs:
+        return []
+    return (rng or random).sample(EXTRA_OCCASION_POOL, OUTFIT_COUNT - len(style_prefs))
+
+
+def _outfit_rule(occasion: str, style_prefs: list[str] | None, extra_occasions: list[str]) -> str:
+    if not style_prefs:
+        return OUTFIT_RULE_AUTO.format(occasion=occasion)
+    lines = [OUTFIT_RULE_SELECTED_HEAD]
+    for i, code in enumerate(style_prefs, 1):
+        lines.append(f"   - {i}세트 (고른 스타일): style={code}({STYLE_LABELS[code]}), occasion={occasion}. "
+                     "그 스타일이 한눈에 보이는 대표 아이템으로 구성한다.")
+    for i, occ in enumerate(extra_occasions, len(style_prefs) + 1):
+        lines.append(f"   - {i}세트 (AI 맞춤 추천): occasion={occ}({OCCASION_LABELS[occ]}). "
+                     "style은 체형과 이 상황에 가장 잘 어울리는 것으로 고른다.")
+    lines.append(OUTFIT_RULE_SELECTED_TAIL)
+    return "\n".join(lines)
 STYLE_RULE_AUTO = (
     "사용자가 선호 스타일을 고르지 않았다. 3세트의 role을 순서대로 keep, extend, try로 두고 이렇게 구성한다.\n"
     "   - keep: style은 반드시 current_style과 같은 값으로 둔다. 그 스타일을 유지한 채 첫 세트의 상황과 체형에 맞게 다듬는다\n"
@@ -146,14 +177,18 @@ def build_prompt(
     feels_like_c: int | None = None,
     avatar: dict | None = None,
     weight_kg: int | None = None,
+    extra_occasions: list[str] | None = None,
 ) -> str:
     """입력 값은 main.py에서 이미 검증됐다고 가정한다. avatar={build, skin}이면 사진 없는 아바타 프롬프트."""
     styles = ", ".join(STYLE_LABELS[s] for s in style_prefs) if style_prefs else "없음 (AI 추천)"
     style_rule = STYLE_RULE_SELECTED.format(codes=", ".join(style_prefs)) if style_prefs else STYLE_RULE_AUTO
+    if style_prefs and extra_occasions is None:
+        extra_occasions = pick_extra_occasions(style_prefs)
     template = _avatar_template() if avatar else _template()
     prompt = template.format(
         style_catalog=", ".join(f"{code}({label})" for code, label in STYLE_LABELS.items()),
         style_rule=style_rule,
+        outfit_rule=_outfit_rule(occasion, style_prefs, extra_occasions or []),
         gender=GENDER_LABELS[gender],
         height_cm=f"{height_cm}cm" if height_cm is not None else "미입력",
         weight=f"{weight_kg}kg" if weight_kg is not None else "미입력",
@@ -198,7 +233,8 @@ def usage_summary(res) -> str | None:
 async def _call_once(model: str, contents: list, occasion: str, style_prefs: list[str],
                      request_id: str = "-", body_concern: str | None = None,
                      feels_like_c: int | None = None, avatar: dict | None = None,
-                     weight_kg: int | None = None) -> CoordiResponse:
+                     weight_kg: int | None = None,
+                     extra_occasions: list[str] | None = None) -> CoordiResponse:
     res = await _client().aio.models.generate_content(model=model, contents=contents, config=_CONFIG)
     # 형식이 틀려 재시도하는 회차도 요금이 나가므로 검증 전에 기록한다
     usage = usage_summary(res)
@@ -210,7 +246,7 @@ async def _call_once(model: str, contents: list, occasion: str, style_prefs: lis
     parsed = CoordiResponse.model_validate_json(res.text)
     if avatar is not None and not parsed.valid:
         raise ValueError("아바타 모드인데 valid=false")
-    check_against_request(parsed, occasion, style_prefs, body_concern, feels_like_c, weight_kg)
+    check_against_request(parsed, occasion, style_prefs, body_concern, feels_like_c, weight_kg, extra_occasions)
     return parsed
 
 
@@ -256,9 +292,11 @@ async def request_coordi(
         contents.append(types.Part.from_bytes(data=body, mime_type=body_mime or "image/jpeg"))
         if face:
             contents.append(types.Part.from_bytes(data=face, mime_type=face_mime or "image/jpeg"))
+    # 재시도에도 같은 상황을 쓰도록 요청마다 한 번만 고른다
+    extra_occasions = pick_extra_occasions(style_prefs)
     contents.append(build_prompt(gender, occasion, height_cm, style_prefs, has_face=bool(face) and avatar is None,
                                  body_concern=body_concern, feels_like_c=feels_like_c, avatar=avatar,
-                                 weight_kg=weight_kg))
+                                 weight_kg=weight_kg, extra_occasions=extra_occasions))
 
     deadline = time.monotonic() + timeout_sec()
     fallback = fallback_model()
@@ -270,7 +308,7 @@ async def request_coordi(
         try:
             result = await asyncio.wait_for(
                 _call_once(model, contents, occasion, style_prefs, request_id, body_concern, feels_like_c, avatar,
-                           weight_kg),
+                           weight_kg, extra_occasions),
                 timeout=limit)
             log.info("req=%s attempt=%d model=%s ok", request_id, attempt, model)
             if avatar is not None:

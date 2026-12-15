@@ -134,10 +134,20 @@ export function toBodyType(res) {
       const occ = OCCASION_LABELS[o.occasion] || o.occasion;
       const style = STYLE_LABELS[o.style] || o.style;
       const role = o.role ? ROLE_LABELS[o.role] : null;
+      // kind: 선호 스타일을 골랐을 때만 온다. style=고른 스타일 코디, occasion=남은 칸의 상황 코디(AI 맞춤 추천)
+      // 없으면(AI 추천 모드·예전 기록) 지금처럼 상황을 큰 태그로 보여 준다
+      let tag = `#${occ}룩`;
+      let subTag = [style, role].filter(Boolean).join(' · ');
+      if (o.kind === 'style') {
+        tag = `#${style}`;
+        subTag = `선호 스타일 · ${occ}`;
+      } else if (o.kind === 'occasion') {
+        subTag = `AI 맞춤 추천 · ${style}`;
+      }
       return {
         id: `${res.analysisId}-${idx}`,
-        tag: `#${occ}룩`,
-        subTag: [style, role].filter(Boolean).join(' · '),
+        tag,
+        subTag,
         title: o.title,
         // 4·5단계: 이미 만든 코디 이미지·가상 피팅 이미지 (2분 만료 URL). 없으면 화면에서 '만들기' 버튼
         imageUrl: res.outfitImageUrls?.[idx] || null,
