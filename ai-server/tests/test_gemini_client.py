@@ -18,7 +18,7 @@ def _item(c):
 
 def _outfit(occ, style="casual", role=None):
     return {"title": "t", "occasion": occ, "style": style, "role": role,
-            "items": [_item("top"), _item("bottom"), _item("shoes")], "reason": "r"}
+            "items": [_item("top"), _item("bottom"), _item("shoes")], "reason": "r", "brands": ["브랜드A", "Brand B"]}
 
 
 OK = {
@@ -294,3 +294,22 @@ def test_wedding_occasion_valid():
 def test_capsule_item_price_rules():
     with pytest.raises((ValidationError, ValueError)):
         _check_ext(_broken(lambda d: d["analysis"]["capsule_item"].update(price_min=90000)))
+
+
+# ---------- 6단계: 추천 브랜드 ----------
+
+@pytest.mark.parametrize("brands", [[], ["a", "b", "c", "d"], [""], ["   "], ["x" * 31]])
+def test_brands_rejected(brands):
+    with pytest.raises((ValidationError, ValueError)):
+        _check(_broken(lambda d: d["outfits"][0].update(brands=brands)))
+
+
+def test_brands_trimmed_and_deduplicated():
+    res = CoordiResponse.model_validate(_broken(lambda d: d["outfits"][0].update(brands=[" Brand B ", "brand b", "브랜드A"])))
+    assert res.outfits[0].brands == ["Brand B", "브랜드A"]
+
+
+def test_prompt_has_brand_rule():
+    p = gc.build_prompt("male", "work")
+    assert "15. 각 세트의 brands" in p and "지어내지 않는다" in p
+    assert "15. 각 세트의 brands" in gc.build_prompt("male", "work", avatar={"build": "slim", "skin": "pale"})

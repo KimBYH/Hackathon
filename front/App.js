@@ -2052,6 +2052,28 @@ export default function App() {
               ) : null}
               <Text style={styles.outfitReason}>💡 {curOutfit.reason}</Text>
 
+              {/* 6단계: 추천 브랜드 (AI 참고용) — 누르면 쇼핑몰 검색 */}
+              {curOutfit.brands?.length ? (
+                <View style={styles.brandBox}>
+                  <Text style={styles.brandLabel}>🏷 추천 브랜드 · 참고용</Text>
+                  <View style={styles.brandChipRow}>
+                    {curOutfit.brands.map((b) => (
+                      <TouchableOpacity
+                        key={b}
+                        style={styles.brandChip}
+                        activeOpacity={0.8}
+                        onPress={() => openShoppingLink(b, `🏷 '${b}' 쇼핑몰에서 찾아보기`)}
+                      >
+                        <Text style={styles.brandChipText}>{b} 🔍</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <Text style={styles.brandNotice}>
+                    AI가 이 코디와 비슷한 스타일로 추천한 브랜드예요. 제휴나 특정 상품 추천이 아니에요.
+                  </Text>
+                </View>
+              ) : null}
+
               {/* 착용 아이템 카테고리 / 브랜드 / 가격 리스트 */}
               <View style={styles.itemsTable}>
                 <Text style={styles.itemsTableTitle}>착용 아이템 상세 정보 (실시간 쇼핑 연동)</Text>
@@ -2069,7 +2091,7 @@ export default function App() {
                       style={styles.itemShopBtn}
                       activeOpacity={0.8}
                       onPress={() =>
-                        openShoppingLink(`${item.brand} ${item.name}`, `🛍️ '${item.name}' 쇼핑`)
+                        openShoppingLink(`${item.brand || ''} ${item.name}`.trim(), `🛍️ '${item.name}' 쇼핑`)
                       }
                     >
                       <Text style={styles.itemShopBtnText}>쇼핑 🛍️</Text>
@@ -4166,6 +4188,43 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: '#FCA311',
+  },
+  // 6단계: 추천 브랜드
+  brandBox: {
+    marginTop: 12,
+    padding: 12,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  brandLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#14213D',
+    marginBottom: 8,
+  },
+  brandChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  brandChip: {
+    backgroundColor: '#14213D',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  brandChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FCA311',
+  },
+  brandNotice: {
+    fontSize: 10.5,
+    color: '#64748B',
+    marginTop: 8,
+    lineHeight: 15,
   },
   // 4·5단계: 코디 이미지 · 가상 피팅
   fittingResultImage: {

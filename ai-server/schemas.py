@@ -5,9 +5,9 @@ CoordiResponse는 Gemini structured output의 response_schema로도 쓰인다.
 스키마로 표현할 수 없는 규칙은 validator와 check_against_request로 검사한다.
 """
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 Gender = Literal["male", "female", "unspecified"]
 Occasion = Literal["work", "date", "weekend", "daily", "wedding"]
@@ -96,6 +96,18 @@ class Outfit(BaseModel):
     role: Optional[Role] = None
     items: list[Item] = Field(min_length=3, max_length=5)
     reason: str
+    # 6단계: 이 코디 스타일을 국내 온라인 쇼핑몰에서 찾을 때 참고할 브랜드 1~3개 (특정 상품이 아님)
+    brands: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]] = Field(
+        min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def _unique_brands(self) -> "Outfit":
+        seen: list[str] = []
+        for b in self.brands:
+            if b.lower() not in [s.lower() for s in seen]:
+                seen.append(b)
+        self.brands = seen
+        return self
 
 
 class CoordiResponse(BaseModel):

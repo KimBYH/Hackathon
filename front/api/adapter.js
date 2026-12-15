@@ -141,6 +141,8 @@ export function toBodyType(res) {
         imageUrl: res.outfitImageUrls?.[idx] || null,
         fittingImageUrl: res.fittingImageUrls?.[idx] || null,
         reason: o.reason,
+        // 6단계: AI 추천 브랜드 (참고용, 특정 상품이 아님). 예전 기록에는 없다
+        brands: Array.isArray(o.brands) ? o.brands : [],
         total: outfitTotal(o.items || []),
         items: (o.items || []).map((i) => ({
           category: CATEGORY_LABELS[i.category] || i.category,

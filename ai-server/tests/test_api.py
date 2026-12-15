@@ -26,7 +26,7 @@ def _item(c):
 
 def _outfit(occ, style, role):
     return {"title": "t", "occasion": occ, "style": style, "role": role,
-            "items": [_item("top"), _item("bottom"), _item("shoes")], "reason": "r"}
+            "items": [_item("top"), _item("bottom"), _item("shoes")], "reason": "r", "brands": ["브랜드A"]}
 
 
 VALID = CoordiResponse.model_validate({
