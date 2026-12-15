@@ -152,4 +152,29 @@ class ApiWebLayerTest {
         mvc.perform(post("/api/users").contentType(MediaType.APPLICATION_JSON).content("{broken"))
                 .andExpect(status().isBadRequest());
     }
+
+    /** 같은 와이파이의 휴대폰 브라우저(http://PC IP:8081)에서 연 웹 버전은 허용, 외부 사이트는 거부 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "http://localhost:8081, true",
+            "http://192.168.10.105:8081, true",
+            "http://10.0.0.5:8081, true",
+            "http://172.20.1.3:8081, true",
+            "https://evil.example.com, false",
+            "http://example.com:8081, false",
+    })
+    void corsAllowsLocalNetworkWebOnly(String origin, boolean allowed) throws Exception {
+        var result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .options("/api/analyses")
+                .header("Origin", origin)
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "Authorization"));
+        if (allowed) {
+            result.andExpect(status().isOk())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                            .header().string("Access-Control-Allow-Origin", origin));
+        } else {
+            result.andExpect(status().isForbidden());
+        }
+    }
 }

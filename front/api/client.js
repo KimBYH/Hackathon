@@ -25,13 +25,18 @@ export class ApiError extends Error {
 /**
  * 서버 주소.
  * 1) front/.env 의 EXPO_PUBLIC_API_URL (예: http://192.168.0.10:8080)
- * 2) 웹: http://localhost:8080
+ * 2) 웹: 지금 연 주소의 호스트 + :8080
+ *    (PC에서 http://localhost:8081 → http://localhost:8080,
+ *     휴대폰 브라우저에서 http://192.168.0.10:8081 → http://192.168.0.10:8080. IP가 바뀌어도 다시 빌드할 필요 없음)
  * 3) 휴대폰(Expo Go): Expo 개발 서버를 띄운 PC의 IP + :8080 (같은 와이파이여야 함)
  */
 export function getApiBaseUrl() {
   const fromEnv = process.env.EXPO_PUBLIC_API_URL;
   if (fromEnv) return fromEnv.replace(/\/$/, '');
-  if (Platform.OS === 'web') return 'http://localhost:8080';
+  if (Platform.OS === 'web') {
+    const host = typeof window !== 'undefined' ? window.location?.hostname : '';
+    return `http://${host || 'localhost'}:8080`;
+  }
   const host = devServerHost();
   return host ? `http://${host}:8080` : 'http://localhost:8080';
 }

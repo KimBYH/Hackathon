@@ -41,6 +41,10 @@ services:
     image: fitai/web:local
     depends_on:
       - back
+    # 접속: 이 PC는 http://localhost:8081, 같은 와이파이의 휴대폰·다른 PC 브라우저는 http://<이 PC IP>:8081
+    #   웹은 연 주소의 호스트 + :8080으로 Spring을 부르고, Spring은 내부 IP(192.168.*, 10.*, 172.*) 웹을 허용한다.
+    #   https가 아니라 휴대폰 브라우저에서는 위치를 쓸 수 없어 날씨는 서울 기준이다.
+    #   Expo 개발 서버(npx expo start)도 8081을 쓰므로 둘 중 하나만 켠다.
     ports:
       - "8081:80"
     restart: unless-stopped
