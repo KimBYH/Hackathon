@@ -1,0 +1,17 @@
+{
+  "language": "korean",
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "allow": [
+      "Bash(git *)",
+      "Bash(./gradlew *)",
+      "Bash(gradlew *)",
+      "Bash(npm *)",
+      "Bash(npx expo *)",
+      "Bash(pip install *)",
+      "Bash(python *)",
+      "Bash(uvicorn *)"
+    ],
+    "deny": ["Bash(rm -rf *)", "Bash(sudo *)", "Bash(git push --force *)"]
+  }
+}

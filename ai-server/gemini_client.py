@@ -1,0 +1,200 @@
+"""Gemini 호출 모듈: 프롬프트 조립 → Gemini 호출 → 응답 검증 → 1회 재시도.
+
+시간 예산은 재시도를 포함한 전체 GEMINI_TIMEOUT_SEC(기본 25초)다.
+Spring이 30초에서 끊으므로, 그 전에 반드시 결과나 오류를 돌려준다.
+
+대체 모델(GEMINI_FALLBACK_MODEL)이 있으면 기본 모델이 과부하(503 등)·무응답일 때 재시도를 대체 모델로 보낸다.
+SDK 자체 재시도는 끈다. 켜 두면 SDK가 503을 혼자 계속 재시도하느라 25초를 다 써 버린다.
+"""
+
+import asyncio
+import logging
+import os
+import time
+from functools import lru_cache
+from pathlib import Path
+
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types
+from pydantic import ValidationError
+
+from schemas import CoordiResponse, check_against_request
+
+log = logging.getLogger("ai.gemini")
+
+DEFAULT_MODEL = "gemini-3.8-flash"
+PROMPT_PATH = Path(__file__).parent / "prompts" / "coordi_v1.txt"
+# 남은 시간이 이보다 적으면 재시도하지 않는다(어차피 끝나지 못한다).
+MIN_RETRY_SEC = 6.0
+MAX_ATTEMPTS = 2
+# 대체 모델이 있을 때 1차 시도의 상한. 기본 모델이 응답 없이 매달리면 여기서 끊고 대체 모델로 넘어간다.
+FIRST_ATTEMPT_CAP_SEC = 15.0
+
+GENDER_LABELS = {"male": "남성", "female": "여성", "unspecified": "미입력"}
+OCCASION_LABELS = {"work": "출근", "date": "데이트", "weekend": "주말 나들이", "daily": "데일리"}
+# schemas.StylePref와 같은 순서·같은 키. 앱 화면 표기도 이 이름을 쓴다.
+STYLE_LABELS = {
+    "minimal": "미니멀",
+    "casual": "캐주얼",
+    "street": "스트리트",
+    "hiphop": "힙합",
+    "amekaji": "아메카지",
+    "preppy": "너드·프레피",
+    "classic": "클래식",
+    "dandy": "댄디",
+    "sporty": "스포티",
+    "gorpcore": "고프코어",
+    "feminine": "페미닌",
+    "vintage": "빈티지",
+}
+
+STYLE_RULE_SELECTED = (
+    "사용자가 고른 선호 스타일({codes}) 안에서만 3세트의 style을 고른다. "
+    "여러 개를 골랐다면 골고루 나눈다. role은 모두 null로 둔다."
+)
+STYLE_RULE_AUTO = (
+    "사용자가 선호 스타일을 고르지 않았다. 3세트의 role을 순서대로 keep, extend, try로 두고 이렇게 구성한다.\n"
+    "   - keep: style은 반드시 current_style과 같은 값으로 둔다. 그 스타일을 유지한 채 첫 세트의 상황과 체형에 맞게 다듬는다\n"
+    "     (예: sporty + 출근 → 슬랙스·니트에 깔끔한 스니커즈를 더한 단정한 스포티룩). current_style이 null이면 체형에 가장 무난한 스타일.\n"
+    "   - extend: keep의 스타일에 다른 스타일 아이템을 한두 개 섞어 한 단계만 바꾼다.\n"
+    "   - try: 체형에 잘 어울리지만 지금과 다른 새 스타일을 제안한다."
+)
+
+
+class AiParseFailed(Exception):
+    """재시도 후에도 응답이 스키마에 맞지 않음 → 502 AI_PARSE_FAILED"""
+
+
+class AiTimeout(Exception):
+    """시간 예산 초과 → 504 AI_TIMEOUT"""
+
+
+def timeout_sec() -> float:
+    return float(os.getenv("GEMINI_TIMEOUT_SEC", "25"))
+
+
+def primary_model() -> str:
+    return os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
+
+
+def fallback_model() -> str | None:
+    m = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
+    return m if m and m != primary_model() else None
+
+
+@lru_cache
+def _client() -> genai.Client:
+    # GEMINI_API_KEY 환경 변수를 사용한다. 처음 호출할 때 만들어서 .env 로드 순서 문제를 피한다.
+    # 키가 없으면 응답 오류(재시도·502)가 아니라 설정 오류(500)로 드러나게 한다.
+    if not os.getenv("GEMINI_API_KEY"):
+        log.error("GEMINI_API_KEY가 설정되지 않았다")
+        raise RuntimeError("GEMINI_API_KEY is not set")
+    return genai.Client(
+        http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+    )
+
+
+@lru_cache
+def _template() -> str:
+    return PROMPT_PATH.read_text(encoding="utf-8")
+
+
+def build_prompt(
+    gender: str,
+    occasion: str,
+    height_cm: int | None = None,
+    style_prefs: list[str] | None = None,
+    has_face: bool = False,
+) -> str:
+    """입력 값은 main.py에서 이미 검증됐다고 가정한다."""
+    styles = ", ".join(STYLE_LABELS[s] for s in style_prefs) if style_prefs else "없음 (AI 추천)"
+    style_rule = STYLE_RULE_SELECTED.format(codes=", ".join(style_prefs)) if style_prefs else STYLE_RULE_AUTO
+    return _template().format(
+        style_catalog=", ".join(f"{code}({label})" for code, label in STYLE_LABELS.items()),
+        style_rule=style_rule,
+        gender=GENDER_LABELS[gender],
+        height_cm=f"{height_cm}cm" if height_cm is not None else "미입력",
+        style_prefs=styles,
+        occasion=occasion,
+        occasion_label=OCCASION_LABELS[occasion],
+        face_note="두 번째 이미지는 얼굴 정면 사진이다." if has_face else "얼굴 사진은 없다.",
+    )
+
+
+_CONFIG = types.GenerateContentConfig(
+    response_mime_type="application/json",
+    response_schema=CoordiResponse,
+    thinking_config=types.ThinkingConfig(thinking_level="low"),
+    temperature=0.7,
+)
+
+
+async def _call_once(model: str, contents: list, occasion: str, style_prefs: list[str]) -> CoordiResponse:
+    res = await _client().aio.models.generate_content(model=model, contents=contents, config=_CONFIG)
+    if not res.text:
+        # 안전 필터 차단 등으로 본문이 없음
+        raise ValueError(f"빈 응답 (finish_reason={_finish_reason(res)})")
+    parsed = CoordiResponse.model_validate_json(res.text)
+    check_against_request(parsed, occasion, style_prefs)
+    return parsed
+
+
+def _finish_reason(res: types.GenerateContentResponse) -> str | None:
+    try:
+        return str(res.candidates[0].finish_reason)
+    except (TypeError, IndexError, AttributeError):
+        return None
+
+
+async def request_coordi(
+    *,
+    body: bytes,
+    body_mime: str,
+    face: bytes | None,
+    face_mime: str | None,
+    gender: str,
+    occasion: str,
+    height_cm: int | None,
+    style_prefs: list[str],
+    request_id: str = "-",
+) -> CoordiResponse:
+    """호출 순서: [전신 이미지, (얼굴 이미지), 프롬프트]. mime은 업로드된 파일의 실제 형식을 쓴다."""
+    contents: list = [types.Part.from_bytes(data=body, mime_type=body_mime)]
+    if face:
+        contents.append(types.Part.from_bytes(data=face, mime_type=face_mime or "image/jpeg"))
+    contents.append(build_prompt(gender, occasion, height_cm, style_prefs, has_face=bool(face)))
+
+    deadline = time.monotonic() + timeout_sec()
+    fallback = fallback_model()
+    model = primary_model()
+    timed_out = False
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        remaining = deadline - time.monotonic()
+        limit = min(remaining, FIRST_ATTEMPT_CAP_SEC) if attempt == 1 and fallback else remaining
+        try:
+            result = await asyncio.wait_for(_call_once(model, contents, occasion, style_prefs), timeout=limit)
+            log.info("req=%s attempt=%d model=%s ok", request_id, attempt, model)
+            return result
+        except asyncio.TimeoutError:
+            log.warning("req=%s attempt=%d model=%s timeout after %.1fs", request_id, attempt, model, limit)
+            timed_out = True
+            if not fallback or model == fallback:
+                raise AiTimeout() from None
+            model = fallback  # 응답 없이 매달림 → 대체 모델로
+        except (ValidationError, ValueError) as e:
+            # 응답 원문은 남기지 않는다(AI-12). 오류 종류만 기록. 형식 문제는 같은 모델로 다시 시도.
+            log.warning("req=%s attempt=%d model=%s invalid response: %s", request_id, attempt, model, type(e).__name__)
+            timed_out = False
+        except genai_errors.APIError as e:
+            # 429·503(과부하) 등 Gemini 쪽 오류 → 대체 모델이 있으면 그쪽으로 다시 시도.
+            log.warning("req=%s attempt=%d model=%s gemini error code=%s", request_id, attempt, model, e.code)
+            timed_out = False
+            if fallback:
+                model = fallback
+
+        if deadline - time.monotonic() < MIN_RETRY_SEC:
+            break
+    if timed_out:
+        raise AiTimeout()
+    raise AiParseFailed()

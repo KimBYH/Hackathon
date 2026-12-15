@@ -1,0 +1,204 @@
+"""스키마 검증과 Gemini 재시도·타임아웃 테스트. 가짜 클라이언트를 쓰므로 키가 없어도 돈다."""
+
+import asyncio
+import copy
+import json
+
+import pytest
+from google.genai import errors as genai_errors
+from pydantic import ValidationError
+
+import gemini_client as gc
+from schemas import CoordiResponse, check_against_request
+
+
+def _item(c):
+    return {"category": c, "name": "x", "color": "y", "price_min": 29000, "price_max": 59000}
+
+
+def _outfit(occ, style="casual", role=None):
+    return {"title": "t", "occasion": occ, "style": style, "role": role,
+            "items": [_item("top"), _item("bottom"), _item("shoes")], "reason": "r"}
+
+
+OK = {
+    "valid": True, "reason": None,
+    "analysis": {
+        "body_type": "a", "body_type_desc": "d", "proportions": {"shoulder": "a", "waist": "b", "leg": "c"},
+        "face_shape": None, "skin_tone": {"brightness": "밝음", "undertone": "쿨"},
+        "recommended_fits": ["a"], "recommended_colors": ["b"], "strengths": [],
+    },
+    "outfits": [_outfit("work", "amekaji", "keep"), _outfit("date", "minimal", "extend"), _outfit("weekend", "dandy", "try")],
+}
+
+
+def _broken(fn):
+    d = copy.deepcopy(OK)
+    fn(d)
+    return d
+
+
+# ---------- 스키마 ----------
+
+def _check(data, occasion="work", style_prefs=None):
+    check_against_request(CoordiResponse.model_validate(data), occasion, style_prefs)
+
+
+def test_schema_ok():
+    _check(OK)
+
+
+@pytest.mark.parametrize("data,occasion", [
+    (_broken(lambda d: d.update(outfits=d["outfits"][:2])), "work"),
+    (_broken(lambda d: d.update(analysis=None)), "work"),
+    (OK, "date"),  # 첫 세트 occasion 불일치
+    (_broken(lambda d: d["outfits"][1].update(occasion="work")), "work"),  # 나머지 세트가 요청과 같음
+    (_broken(lambda d: d["outfits"][0].update(items=d["outfits"][0]["items"][:2])), "work"),
+    (_broken(lambda d: d["analysis"]["skin_tone"].update(undertone="중간")), "work"),
+    (_broken(lambda d: d["outfits"][0].update(style="goth")), "work"),  # 목록에 없는 스타일
+    (_broken(lambda d: d["analysis"].update(current_style="goth")), "work"),
+    (_broken(lambda d: d["outfits"][2].update(role="keep")), "work"),  # AI 추천 모드 role 순서
+    (_broken(lambda d: d["outfits"][2].update(role=None)), "work"),
+    (_broken(lambda d: d["outfits"][0]["items"][0].update(price_min=60000)), "work"),  # min > max
+    (_broken(lambda d: d["outfits"][0]["items"][0].update(price_min=0)), "work"),
+    (_broken(lambda d: d["outfits"][0]["items"][0].update(price_max=9_000_000)), "work"),
+    (_broken(lambda d: d["outfits"][0]["items"][0].pop("price_min")), "work"),
+])
+def test_schema_rejects(data, occasion):
+    with pytest.raises((ValidationError, ValueError)):
+        _check(data, occasion)
+
+
+def test_selected_mode_styles_must_be_in_prefs():
+    with pytest.raises(ValueError):
+        _check(OK, style_prefs=["amekaji", "minimal"])  # dandy가 섞임
+    _check(OK, style_prefs=["amekaji", "minimal", "dandy"])
+
+
+def test_selected_mode_clears_role():
+    r = CoordiResponse.model_validate(OK)
+    check_against_request(r, "work", ["amekaji", "minimal", "dandy"])
+    assert all(o.role is None for o in r.outfits)
+
+
+def test_skin_tone_optional():
+    _check(_broken(lambda d: d["analysis"].update(skin_tone=None)))
+    _check(_broken(lambda d: d["analysis"].pop("skin_tone")))
+
+
+def test_prompt_allows_headless_photo():
+    p = gc.build_prompt("male", "work")
+    assert "어깨부터 발목까지" in p and "머리·얼굴과 발은 없어도 된다" in p
+
+
+def test_current_style_optional():
+    _check(_broken(lambda d: d["analysis"].update(current_style=None)))
+    _check(_broken(lambda d: d["analysis"].update(current_style="amekaji")))
+
+
+def test_invalid_photo_is_normalized():
+    r = CoordiResponse.model_validate({"valid": False, "reason": "", "analysis": OK["analysis"]})
+    assert r.analysis is None and r.outfits is None and r.reason
+
+
+def test_prompt_defaults_and_labels():
+    p = gc.build_prompt("unspecified", "daily")
+    assert "성별: 미입력 / 키: 미입력 / 선호 스타일: 없음 (AI 추천) / 상황: 데일리" in p
+    assert "keep, extend, try" in p and "amekaji(아메카지)" in p
+    assert "price_min, price_max" in p
+    p = gc.build_prompt("female", "work", 165, ["minimal", "classic"], has_face=True)
+    assert "성별: 여성 / 키: 165cm / 선호 스타일: 미니멀, 클래식 / 상황: 출근" in p
+    assert "두 번째 이미지는 얼굴 정면 사진" in p
+    assert "선호 스타일(minimal, classic) 안에서만" in p and "keep, extend, try" not in p
+
+
+def test_style_labels_match_schema():
+    from schemas import STYLE_PREFS
+    assert list(gc.STYLE_LABELS) == list(STYLE_PREFS)
+
+
+# ---------- 재시도·타임아웃 ----------
+
+GOOD, BAD = json.dumps(OK), '{"valid": true}'
+
+
+class _Res:
+    def __init__(self, text):
+        self.text = text
+        self.candidates = None
+
+
+class _FakeClient:
+    def __init__(self, script):
+        self.script, self.calls, self.models_used = list(script), 0, []
+        self.aio = self.models = self
+
+    async def generate_content(self, **kwargs):
+        self.calls += 1
+        self.models_used.append(kwargs["model"])
+        step = self.script.pop(0)
+        if isinstance(step, float):
+            await asyncio.sleep(step)
+            return _Res(GOOD)
+        if step == "503":
+            raise genai_errors.ServerError(503, {"error": {"message": "overloaded"}})
+        return _Res(step)
+
+
+def _run(monkeypatch, script, timeout="25", fallback=""):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SEC", timeout)
+    monkeypatch.setenv("GEMINI_MODEL", "primary")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", fallback)
+    fake = _FakeClient(script)
+    _run.fake = fake
+    monkeypatch.setattr(gc, "_client", lambda: fake)
+    coro = gc.request_coordi(body=b"x", body_mime="image/png", face=None, face_mime=None,
+                             gender="male", occasion="work", height_cm=None, style_prefs=[])
+    try:
+        asyncio.run(coro)
+        return "OK", fake.calls
+    except (gc.AiParseFailed, gc.AiTimeout) as e:
+        return type(e).__name__, fake.calls
+
+
+@pytest.mark.parametrize("script,timeout,expected", [
+    ([GOOD], "25", ("OK", 1)),
+    ([BAD, GOOD], "25", ("OK", 2)),
+    ([BAD, BAD], "25", ("AiParseFailed", 2)),
+    (["503", GOOD], "25", ("OK", 2)),
+    ([3.0], "1", ("AiTimeout", 1)),
+    ([BAD, GOOD], "5", ("AiParseFailed", 1)),  # 남은 시간이 6초 미만이면 재시도하지 않는다
+])
+def test_retry_and_timeout(monkeypatch, script, timeout, expected):
+    assert _run(monkeypatch, script, timeout) == expected
+
+
+# ---------- 대체 모델 ----------
+
+@pytest.mark.parametrize("script,expected,models", [
+    (["503", GOOD], ("OK", 2), ["primary", "backup"]),            # 과부하 → 대체 모델
+    ([BAD, GOOD], ("OK", 2), ["primary", "primary"]),             # 형식 오류 → 같은 모델
+    (["503", "503"], ("AiParseFailed", 2), ["primary", "backup"]),
+])
+def test_fallback_model(monkeypatch, script, expected, models):
+    assert _run(monkeypatch, script, fallback="backup") == expected
+    assert _run.fake.models_used == models
+
+
+def test_fallback_after_primary_hangs(monkeypatch):
+    # 1차 상한을 짧게 줄여 기본 모델이 매달리면 대체 모델로 넘어가는지 본다.
+    monkeypatch.setattr(gc, "FIRST_ATTEMPT_CAP_SEC", 0.5)
+    monkeypatch.setattr(gc, "MIN_RETRY_SEC", 0.1)
+    assert _run(monkeypatch, [3.0, GOOD], timeout="3", fallback="backup") == ("OK", 2)
+    assert _run.fake.models_used == ["primary", "backup"]
+
+
+def test_timeout_without_time_for_fallback(monkeypatch):
+    monkeypatch.setattr(gc, "FIRST_ATTEMPT_CAP_SEC", 0.5)
+    assert _run(monkeypatch, [3.0, GOOD], timeout="3", fallback="backup") == ("AiTimeout", 1)
+
+
+def test_fallback_same_as_primary_is_ignored(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "primary")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "primary")
+    assert gc.fallback_model() is None

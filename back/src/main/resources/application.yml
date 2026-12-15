@@ -1,0 +1,37 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: coordi
+  config:
+    # 프로젝트 루트의 .env 파일(KEY=VALUE)을 읽는다. 없으면 OS 환경 변수만 사용한다.
+    import: optional:file:.env[.properties]
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 5MB
+
+supabase:
+  url: ${SUPABASE_URL}
+  service-role-key: ${SUPABASE_SERVICE_ROLE_KEY}
+  bucket: photos
+  # signed URL 유효시간. URL만 있으면 누구나 열 수 있으므로 짧게 둔다(앱은 화면 진입 시마다 새로 받는다).
+  signed-url-expires-sec: 120
+
+ai:
+  base-url: ${AI_SERVER_URL:http://localhost:8000}
+  internal-key: ${INTERNAL_API_KEY}
+  timeout-sec: 30
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
