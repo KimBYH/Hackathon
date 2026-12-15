@@ -217,3 +217,32 @@ def test_fitting_sends_photo_then_prompt(client, monkeypatch):
 def test_fitting_rejects(client, monkeypatch, data, files):
     monkeypatch.setattr(ic, "_client", lambda: pytest.fail("호출되면 안 됨"))
     assert client.post("/ai/fitting", headers=KEY, files=files, data=data).status_code == 422
+
+
+class _ConfigSpy:
+    """generate_content에 넘어간 config를 모아 두고, 이미지 없는 빈 응답을 준다."""
+    def __init__(self, text=None):
+        self.text, self.configs = text, []
+        self.aio = self.models = self
+
+    async def generate_content(self, **kw):
+        self.configs.append(kw["config"])
+        return _Res(self.text)
+
+
+def test_analysis_call_caps_output_tokens(monkeypatch):
+    spy = _ConfigSpy(_avatar_ok())
+    monkeypatch.setattr(gc, "_client", lambda: spy)
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "")
+    asyncio.run(gc.request_coordi(body=None, body_mime=None, face=None, face_mime=None, gender="male",
+                                  occasion="work", height_cm=175, style_prefs=[], avatar=AVATAR))
+    assert gc.MAX_OUTPUT_TOKENS == 5000
+    assert [c.max_output_tokens for c in spy.configs] == [5000]
+
+
+def test_image_call_caps_output_tokens(monkeypatch):
+    spy = _ConfigSpy()
+    monkeypatch.setattr(ic, "_client", lambda: spy)
+    with pytest.raises(ic.ImageFailed):  # 가짜 응답엔 이미지가 없다
+        asyncio.run(ic._generate("outfit", ["prompt"], "req-test", None))
+    assert [c.max_output_tokens for c in spy.configs] == [5000]

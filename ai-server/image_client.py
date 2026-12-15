@@ -15,7 +15,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 from PIL import Image, ImageOps
 
-from gemini_client import _client, usage_summary
+from gemini_client import MAX_OUTPUT_TOKENS, _client, usage_summary
 from schemas import ImageOutfit
 
 log = logging.getLogger("ai.image")
@@ -105,6 +105,7 @@ async def _generate(kind: str, contents: list, request_id: str, aspect_ratio: st
     config = types.GenerateContentConfig(
         response_modalities=["IMAGE"],
         image_config=types.ImageConfig(aspect_ratio=aspect_ratio) if aspect_ratio else None,
+        max_output_tokens=MAX_OUTPUT_TOKENS,
     )
     try:
         res = await asyncio.wait_for(

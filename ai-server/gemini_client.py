@@ -34,6 +34,9 @@ MIN_RETRY_SEC = 6.0
 MAX_ATTEMPTS = 2
 # 대체 모델이 있을 때 1차 시도의 상한. 기본 모델이 응답 없이 매달리면 여기서 끊고 대체 모델로 넘어간다.
 FIRST_ATTEMPT_CAP_SEC = 22.0
+# 호출 1번의 출력 토큰 상한(응답 본문 + 생각 토큰). 비용 상한용. 실측 분석 1,300~1,800, 이미지 약 1,500.
+# 넘으면 응답이 잘려 JSON이 깨지고 → 형식 오류로 한 번 더 시도한다.
+MAX_OUTPUT_TOKENS = 5000
 
 GENDER_LABELS = {"male": "남성", "female": "여성", "unspecified": "미입력"}
 OCCASION_LABELS = {
@@ -210,6 +213,7 @@ _CONFIG = types.GenerateContentConfig(
     response_schema=CoordiResponse,
     thinking_config=types.ThinkingConfig(thinking_level="low"),
     temperature=0.7,
+    max_output_tokens=MAX_OUTPUT_TOKENS,
 )
 
 
