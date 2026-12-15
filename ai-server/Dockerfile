@@ -9,7 +9,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY main.py gemini_client.py schemas.py ./
+# 서버 코드 모듈. 새 .py 모듈을 만들면 여기에도 추가한다 (빠지면 컨테이너가 시작하자마자 꺼진다)
+COPY main.py gemini_client.py image_client.py schemas.py ./
 COPY prompts ./prompts
 
 # root가 아닌 사용자로 실행

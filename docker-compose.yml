@@ -1,5 +1,8 @@
 # 세 서버를 한 번에 실행한다. DB·사진 저장소는 Supabase(클라우드)를 그대로 쓴다.
+#   실행 전: 개발용으로 띄운 서버를 끈다. 같은 포트를 쓰면 컨테이너가 뜨지 않는다.
+#            uvicorn(8000), IntelliJ·gradlew bootRun Spring(8080). Expo 개발 서버(8081)는 같이 켜도 된다
 #   실행:  docker compose up -d --build
+#   상태:  docker compose ps   (ai-server가 healthy가 된 뒤 back이 뜬다)
 #   로그:  docker compose logs -f ai-server   (토큰 사용량은 여기서 "tokens" 줄)
 #   종료:  docker compose down
 # 비밀값은 각 폴더의 .env에서 읽는다 (ai-server/.env, back/.env). 이미지에는 들어가지 않는다.
@@ -37,14 +40,15 @@ services:
     build:
       context: ./front
       args:
+        # 비우면(기본) 웹을 연 주소의 호스트 + :8080으로 Spring을 부른다. 서버를 따로 둘 때만 지정한다.
         EXPO_PUBLIC_API_URL: ${EXPO_PUBLIC_API_URL:-}
     image: fitai/web:local
     depends_on:
       - back
-    # 접속: 이 PC는 http://localhost:8081, 같은 와이파이의 휴대폰·다른 PC 브라우저는 http://<이 PC IP>:8081
+    # 접속: 이 PC는 http://localhost:8082, 같은 와이파이의 휴대폰·다른 PC 브라우저는 http://<이 PC IP>:8082
     #   웹은 연 주소의 호스트 + :8080으로 Spring을 부르고, Spring은 내부 IP(192.168.*, 10.*, 172.*) 웹을 허용한다.
     #   https가 아니라 휴대폰 브라우저에서는 위치를 쓸 수 없어 날씨는 서울 기준이다.
-    #   Expo 개발 서버(npx expo start)도 8081을 쓰므로 둘 중 하나만 켠다.
+    #   8081은 Expo 개발 서버(npx expo start, Expo Go 접속용)가 쓰므로 웹은 8082로 연다.
     ports:
-      - "8081:80"
+      - "8082:80"
     restart: unless-stopped

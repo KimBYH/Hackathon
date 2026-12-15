@@ -4,7 +4,7 @@ WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
-# 비우면 브라우저 기준 http://localhost:8080 으로 호출 (api/client.js)
+# 비우면 웹을 연 주소의 호스트 + :8080 으로 호출 (api/client.js). 예: http://192.168.0.10:8082 → :8080
 ARG EXPO_PUBLIC_API_URL=
 ENV EXPO_PUBLIC_API_URL=${EXPO_PUBLIC_API_URL}
 RUN npx expo export --platform web --output-dir dist
