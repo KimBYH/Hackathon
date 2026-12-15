@@ -28,7 +28,14 @@
           "locationWhenInUsePermission": "지금 있는 곳의 기온에 맞는 옷을 추천하려고 위치를 사용해요."
         }
       ],
-      "expo-font"
+      "expo-font",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": false,
+          "savePhotosPermission": "AI가 만든 코디 이미지를 사진첩에 저장하려고 사용해요."
+        }
+      ]
     ]
   }
 }

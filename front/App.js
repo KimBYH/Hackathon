@@ -40,6 +40,7 @@ import {
   getAnalysis,
   deleteAnalysis,
 } from './api/client';
+import { saveImageToDevice } from './api/saveImage';
 import {
   toBodyType,
   buildAnalysisRequest,
@@ -216,6 +217,8 @@ export default function App() {
   const runIdRef = useRef(0);
   // 코디 이미지·가상 피팅 생성 중인 항목 ('outfit-0', 'fitting-2' …) 또는 null. 한 번에 하나만 만든다(장당 10~20초, 비용 발생)
   const [imageBusy, setImageBusy] = useState(null);
+  // 갤러리 저장 중인 이미지: 'outfit-0' | 'fitting-2' | null
+  const [imageSaving, setImageSaving] = useState(null);
   // 분석 기록 (서버 GET /api/analyses). resultSource: 결과 화면을 분석 직후에 연 것인지 기록에서 연 것인지
   const [historyItems, setHistoryItems] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -644,6 +647,25 @@ export default function App() {
     }
   };
 
+  // 만든 이미지를 사진첩(웹은 파일)에 저장. 주소가 2분 뒤 만료되므로 저장 직전에 새 주소를 받는다.
+  // regenerate=false라 이미 만든 이미지를 다시 만들지 않는다(AI 비용 없음).
+  const saveImage = async (kind, index) => {
+    const analysisId = apiBodyType?.analysisId;
+    if (!analysisId || imageSaving) return;
+    setImageSaving(`${kind}-${index}`);
+    try {
+      const res =
+        kind === 'fitting' ? await generateFitting(analysisId, index) : await generateOutfitImage(analysisId, index);
+      const label = kind === 'fitting' ? '입혀보기' : '코디';
+      await saveImageToDevice(res.imageUrl, `${BRAND_NAME}_${label}_${index + 1}_${Date.now()}.jpg`);
+      notify(Platform.OS === 'web' ? '이미지를 내려받았어요' : '사진첩에 저장했어요');
+    } catch (err) {
+      notify('이미지를 저장하지 못했어요', err?.message);
+    } finally {
+      setImageSaving(null);
+    }
+  };
+
   // AI 분석 시작 (사진 모드)
   const startAnalysis = async () => {
     if (inputMode === 'photo' && !selectedImage) {
@@ -888,6 +910,27 @@ export default function App() {
     } catch (error) {
       console.log('공유 실패:', error);
     }
+  };
+
+  // 코디 이미지·가상 피팅 아래의 저장 버튼
+  const renderSaveButton = (kind, index) => {
+    const saving = imageSaving === `${kind}-${index}`;
+    return (
+      <TouchableOpacity
+        style={[styles.saveImageBtn, (imageSaving || imageBusy) && styles.genBtnDisabled]}
+        disabled={!!imageSaving || !!imageBusy}
+        activeOpacity={0.85}
+        onPress={() => saveImage(kind, index)}
+      >
+        {saving ? (
+          <ActivityIndicator size="small" color="#14213D" />
+        ) : (
+          <Text style={styles.saveImageBtnText}>
+            {Platform.OS === 'web' ? '⬇️ 이미지 내려받기' : '💾 갤러리에 저장'}
+          </Text>
+        )}
+      </TouchableOpacity>
+    );
   };
 
   // 공통 상단 네비게이션 헤더
@@ -2161,10 +2204,12 @@ export default function App() {
                 resizeMode={currentBodyType.fromApi ? 'contain' : 'cover'}
               />
             ) : null}
+            {currentBodyType.fromApi && curOutfit.imageUrl ? renderSaveButton('outfit', selectedLookIndex) : null}
             {curOutfit.fittingImageUrl ? (
               <View>
                 <Image source={{ uri: curOutfit.fittingImageUrl }} style={styles.fittingResultImage} resizeMode="contain" />
                 <Text style={styles.fittingResultLabel}>👗 내 사진에 입혀 본 모습 (AI 생성 이미지)</Text>
+                {currentBodyType.fromApi ? renderSaveButton('fitting', selectedLookIndex) : null}
               </View>
             ) : null}
             {/* 4·5단계: 실제 분석 결과에서만 이미지 생성 버튼을 보여 준다 */}
@@ -4484,6 +4529,24 @@ const styles = StyleSheet.create({
     color: '#FCA311',
   },
   genBtnAccentText: {
+    color: '#14213D',
+  },
+  saveImageBtn: {
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 36,
+    paddingHorizontal: 16,
+    marginTop: 8,
+    marginBottom: 4,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+  },
+  saveImageBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
     color: '#14213D',
   },
   weightNotice: {
