@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "fit-ai",
+    "name": "전체코",
     "slug": "fit-ai",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -27,7 +27,8 @@
         {
           "locationWhenInUsePermission": "지금 있는 곳의 기온에 맞는 옷을 추천하려고 위치를 사용해요."
         }
-      ]
+      ],
+      "expo-font"
     ]
   }
 }

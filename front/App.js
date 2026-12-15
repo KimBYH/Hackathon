@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
+import { useFonts, NanumMyeongjo_800ExtraBold } from '@expo-google-fonts/nanum-myeongjo';
 import {
   BODY_TYPES_BY_GENDER,
   SAMPLE_MODELS_BY_GENDER,
@@ -125,6 +126,8 @@ const getRealtimeLayeringGuide = (temp) => {
 
 // 체형 지표(문장형)를 한 줄에 보여 줄 최대 글자 수. 넘으면 이름 아래 줄에 들여써서 보여 준다.
 const PROPORTION_INLINE_MAX = 12;
+// 앱 이름 (app.json의 name과 같게)
+const BRAND_NAME = '전체코';
 // 위치를 이 시간 안에 못 찾으면 서울 기준 날씨를 먼저 보여 주고, 계속 찾다가 찾으면 바꾼다(권한 창 포함).
 const LOCATION_TIMEOUT_MS = 8000;
 // 이때까지도 못 찾으면 포기한다 (권한 창을 그냥 두거나 GPS가 끝나지 않는 경우)
@@ -142,6 +145,8 @@ const LOCATION_NOTES = {
 };
 
 export default function App() {
+  // 로고 폰트(나눔명조 ExtraBold, OFL). 불러오기 전이나 실패하면 기본 굵은 글씨로 보인다(앱 시작을 막지 않음).
+  const [brandFontLoaded] = useFonts({ NanumMyeongjo_800ExtraBold });
   // 화면 단계: 'gender' | 'upload' | 'analyzing' | 'result'
   const [step, setStep] = useState('gender');
 
@@ -876,7 +881,7 @@ export default function App() {
   const shareReport = async () => {
     try {
       const modeText = inputMode === 'avatar' ? `[가상의 나 ${avatarHeight}cm · ${currentBuild.label}]` : '[실물 사진 분석]';
-      const shareMessage = `[Fit AI 체형 리포트 & 가상 피팅 룩북]\n\n👤 분석 대상: ${modeText}\n🎯 진단 결과: ${currentBodyType.typeName}\n📐 상하체 비율: ${currentBodyType.metrics.upperLowerRatio || currentBodyType.metrics.balanceComment}\n🎨 퍼스널 컬러: ${selectedPersonalColor.name}\n✨ 보완 체형: ${selectedBodyCover.label}\n🌡️ ${weatherData.isLive ? `${weatherData.city} 실시간 기온` : '예시 기온'}: ${weatherData.temp}°C (체질 보정 ${effectiveTemp}°C)\n👔 추천 코디: ${currentBodyType.outfits[selectedLookIndex]?.title}\n\n💡 레이어링 공식: ${layeringGuide.formula}\n🛍️ 부족한 캡슐 아이템: ${missingCapsuleItem?.itemTitle || '-'}`;
+      const shareMessage = `[${BRAND_NAME} 체형 리포트 & 가상 피팅 룩북]\n\n👤 분석 대상: ${modeText}\n🎯 진단 결과: ${currentBodyType.typeName}\n📐 상하체 비율: ${currentBodyType.metrics.upperLowerRatio || currentBodyType.metrics.balanceComment}\n🎨 퍼스널 컬러: ${selectedPersonalColor.name}\n✨ 보완 체형: ${selectedBodyCover.label}\n🌡️ ${weatherData.isLive ? `${weatherData.city} 실시간 기온` : '예시 기온'}: ${weatherData.temp}°C (체질 보정 ${effectiveTemp}°C)\n👔 추천 코디: ${currentBodyType.outfits[selectedLookIndex]?.title}\n\n💡 레이어링 공식: ${layeringGuide.formula}\n🛍️ 부족한 캡슐 아이템: ${missingCapsuleItem?.itemTitle || '-'}`;
       await Share.share({
         message: shareMessage,
       });
@@ -889,9 +894,7 @@ export default function App() {
   const renderCommonHeader = () => (
     <View style={styles.commonHeader}>
       <View style={styles.brandRow}>
-        <Text style={styles.brandText}>
-          FITAI <Text style={styles.brandGold}>STUDIO</Text>
-        </Text>
+        <Text style={[styles.brandText, brandFontLoaded && styles.brandFont]}>{BRAND_NAME}</Text>
         <View style={styles.headerActions}>
           {step !== 'analyzing' && step !== 'history' && (
             <TouchableOpacity style={styles.genderSwitchBtn} onPress={openHistory}>
@@ -1736,9 +1739,7 @@ export default function App() {
     return (
       <View style={styles.analyzingContainer}>
         <View style={styles.scanHeader}>
-          <Text style={styles.scanBrandText}>
-            FITAI <Text style={styles.brandGold}>STUDIO</Text>
-          </Text>
+          <Text style={[styles.scanBrandText, brandFontLoaded && styles.brandFont]}>{BRAND_NAME}</Text>
           <Text style={styles.scanTitle}>
             {inputMode === 'avatar' ? '가상의 나 디지털 트윈 스캔' : 'AI 실루엣 & 골격 스캔'}
           </Text>
@@ -2527,14 +2528,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 10,
   },
+  // 로고 '전체코': 짙은 남색(#14213D) 배경 위 주황(#FCA311, 명암비 약 8:1)
   brandText: {
-    fontSize: 20,
+    fontSize: 24,
     fontWeight: '900',
-    color: '#FFFFFF',
-    letterSpacing: 1.5,
-  },
-  brandGold: {
     color: '#FCA311',
+    letterSpacing: 2,
+  },
+  brandFont: {
+    fontFamily: 'NanumMyeongjo_800ExtraBold',
+    fontWeight: 'normal', // 폰트 자체가 ExtraBold. 굵기를 또 주면 안드로이드에서 기본 폰트로 바뀐다
   },
   genderSwitchBtn: {
     backgroundColor: 'rgba(252, 163, 17, 0.15)',
@@ -3577,9 +3580,9 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   scanBrandText: {
-    fontSize: 16,
+    fontSize: 20,
     fontWeight: '900',
-    color: '#FFFFFF',
+    color: '#FCA311',
     letterSpacing: 1.5,
     marginBottom: 6,
   },
