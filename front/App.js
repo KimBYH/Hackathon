@@ -16,6 +16,7 @@ import {
   Dimensions,
   Platform,
   TextInput,
+  Modal,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import {
@@ -27,6 +28,7 @@ import {
   MISSING_CAPSULE_ITEMS,
   AVATAR_CONFIG,
 } from './constants/mockData';
+import { SHOPS, shopQuery } from './constants/shops';
 import { requestAnalysis, listAnalyses, getAnalysis, deleteAnalysis } from './api/client';
 import {
   toBodyType,
@@ -123,6 +125,8 @@ export default function App() {
 
   // 사용자 선택 이미지 및 체형 ID
   const [selectedImage, setSelectedImage] = useState(null);
+  // 쇼핑몰 선택 시트: { title, query } 또는 null
+  const [shopSheet, setShopSheet] = useState(null);
   // 사진 모드 추가 정보(선택): 키(cm, 문자열 입력값)와 얼굴 정면 사진
   const [photoHeight, setPhotoHeight] = useState('');
   const [faceImage, setFaceImage] = useState(null);
@@ -570,36 +574,47 @@ export default function App() {
       await Linking.openURL(url);
     } catch (err) {
       console.log('링크 열기 실패:', err);
-      Alert.alert('알림', '쇼핑 브라우저를 열지 못했습니다.');
+      notify('알림', '쇼핑 브라우저를 열지 못했습니다.');
     }
   };
 
-  // 쇼핑몰 모달 연동
+  // 쇼핑몰 선택 시트 열기 (기본 Alert는 안드로이드 버튼 3개 제한·웹 미표시라 Modal 사용)
   const openShoppingLink = (itemName, customTitle = null) => {
-    const cleanName = itemName.replace('#', '').trim();
-    const query = encodeURIComponent(cleanName);
-    const naverUrl = `https://msearch.shopping.naver.com/search/all?query=${query}`;
-    const musinsaUrl = `https://www.musinsa.com/search/musinsa/goods?q=${query}`;
-
-    Alert.alert(
-      customTitle || `🛍️ '${cleanName}' 쇼핑 검색`,
-      '어디에서 최저가 제휴 상품을 확인하시겠습니까?',
-      [
-        {
-          text: '무신사 스토어 🛒',
-          onPress: () => openUrlSafely(musinsaUrl),
-        },
-        {
-          text: '네이버 쇼핑 최저가 🔍',
-          onPress: () => openUrlSafely(naverUrl),
-        },
-        {
-          text: '취소',
-          style: 'cancel',
-        },
-      ]
-    );
+    const query = shopQuery(itemName, selectedGender);
+    setShopSheet({ title: customTitle || `🛍️ '${query}' 쇼핑 검색`, query });
   };
+
+  const renderShopSheet = () => (
+    <Modal
+      visible={!!shopSheet}
+      transparent
+      animationType="slide"
+      onRequestClose={() => setShopSheet(null)}
+    >
+      <TouchableOpacity style={styles.shopSheetBackdrop} activeOpacity={1} onPress={() => setShopSheet(null)}>
+        <TouchableOpacity style={styles.shopSheet} activeOpacity={1}>
+          <Text style={styles.shopSheetTitle}>{shopSheet?.title}</Text>
+          <Text style={styles.shopSheetSub}>검색어: {shopSheet?.query} · 쇼핑몰 검색 결과가 열려요</Text>
+          {SHOPS.map((shop) => (
+            <TouchableOpacity
+              key={shop.name}
+              style={styles.shopSheetBtn}
+              onPress={() => {
+                const url = shop.url(shopSheet.query);
+                setShopSheet(null);
+                openUrlSafely(url);
+              }}
+            >
+              <Text style={styles.shopSheetBtnText}>{shop.name}에서 보기 ›</Text>
+            </TouchableOpacity>
+          ))}
+          <TouchableOpacity style={styles.shopSheetCancel} onPress={() => setShopSheet(null)}>
+            <Text style={styles.shopSheetCancelText}>취소</Text>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </TouchableOpacity>
+    </Modal>
+  );
 
   // 분석 결과 공유
   const shareReport = async () => {
@@ -1024,9 +1039,9 @@ export default function App() {
             </View>
           ) : (
             <View style={styles.uploadActionBox}>
-              <Text style={styles.uploadGuideTitle}>발끝까지 온전히 담긴 전신 사진을 선택하세요</Text>
+              <Text style={styles.uploadGuideTitle}>어깨부터 발목까지 보이는 전신 사진을 선택하세요</Text>
               <Text style={styles.uploadGuideSub}>
-                비율 보정 및 황금비 분석을 위해 발끝이 잘리지 않는 것이 가장 좋습니다.
+                머리와 발끝은 잘려도 괜찮아요. 서 있는 정면 사진일수록 비율을 정확하게 볼 수 있어요.
               </Text>
               <View style={styles.uploadBtnRow}>
                 <TouchableOpacity
@@ -1059,7 +1074,6 @@ export default function App() {
                 placeholder="예: 170"
                 placeholderTextColor="#94A3B8"
                 keyboardType="number-pad"
-                maxLength={3}
               />
               <Text style={styles.extraInfoUnit}>cm</Text>
             </View>
@@ -2038,6 +2052,7 @@ export default function App() {
       {step === 'analyzing' && renderAnalyzing()}
       {step === 'result' && renderResult()}
       {step === 'history' && renderHistory()}
+      {renderShopSheet()}
     </SafeAreaView>
   );
 }
@@ -2046,6 +2061,28 @@ export default function App() {
 // 스타일 시트 (Signature Navy & Amber System)
 // ==========================================
 const styles = StyleSheet.create({
+  // 쇼핑몰 선택 시트
+  shopSheetBackdrop: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.5)', justifyContent: 'flex-end' },
+  shopSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    paddingBottom: 28,
+  },
+  shopSheetTitle: { fontSize: 16, fontWeight: '800', color: '#14213D' },
+  shopSheetSub: { fontSize: 12, color: '#64748B', marginTop: 4, marginBottom: 12 },
+  shopSheetBtn: {
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginTop: 8,
+  },
+  shopSheetBtnText: { fontSize: 15, fontWeight: '700', color: '#14213D' },
+  shopSheetCancel: { paddingVertical: 14, alignItems: 'center', marginTop: 8 },
+  shopSheetCancelText: { fontSize: 14, fontWeight: '700', color: '#64748B' },
   // 사진 모드 추가 정보 (키 · 얼굴 사진)
   extraInfoBox: {
     backgroundColor: '#F8FAFC',
