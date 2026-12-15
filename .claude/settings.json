@@ -1,17 +1,32 @@
 {
   "language": "korean",
   "permissions": {
-    "defaultMode": "acceptEdits",
+    "defaultMode": "auto",
     "allow": [
       "Bash(git *)",
       "Bash(./gradlew *)",
       "Bash(gradlew *)",
+      "Bash(gradlew.bat *)",
       "Bash(npm *)",
       "Bash(npx expo *)",
+      "Bash(npx tsc *)",
       "Bash(pip install *)",
       "Bash(python *)",
-      "Bash(uvicorn *)"
+      "Bash(python -m *)",
+      "Bash(pytest *)",
+      "Bash(uvicorn *)",
+      "Bash(docker compose *)",
+      "Bash(docker ps *)",
+      "Bash(docker logs *)",
+      "Bash(curl *)"
     ],
-    "deny": ["Bash(rm -rf *)", "Bash(sudo *)", "Bash(git push --force *)"]
+    "deny": [
+      "Bash(rm -rf *)",
+      "Bash(sudo *)",
+      "Bash(git push --force *)",
+      "Bash(docker compose down -v *)",
+      "Read(./**/.env)",
+      "Read(./**/.env.*)"
+    ]
   }
 }
