@@ -1,5 +1,8 @@
 server:
   port: 8080
+  # nginx(docker web)·ngrok 뒤에서 X-Forwarded-Proto/For를 믿는다(내부망 프록시만, Tomcat RemoteIpValve).
+  # 없으면 https(ngrok) 페이지의 요청이 http로 보여 같은 사이트 요청이 CORS 403으로 막힌다.
+  forward-headers-strategy: native
 
 spring:
   application:
