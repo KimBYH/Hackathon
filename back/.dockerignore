@@ -1,0 +1,7 @@
+.env
+.gradle
+build
+.idea
+bin
+out
+*.md

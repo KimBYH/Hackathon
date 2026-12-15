@@ -1,5 +1,7 @@
 // Spring 백엔드(/api/...) 호출 모듈. 앱은 Spring만 호출한다(FastAPI·Supabase·Gemini 직접 호출 없음).
 import { NativeModules, Platform } from 'react-native';
+import Constants from 'expo-constants';
+import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 
@@ -24,15 +26,33 @@ export class ApiError extends Error {
  * 서버 주소.
  * 1) front/.env 의 EXPO_PUBLIC_API_URL (예: http://192.168.0.10:8080)
  * 2) 웹: http://localhost:8080
- * 3) 휴대폰(Expo Go): Metro 번들러를 띄운 PC의 IP + :8080 (같은 와이파이여야 함)
+ * 3) 휴대폰(Expo Go): Expo 개발 서버를 띄운 PC의 IP + :8080 (같은 와이파이여야 함)
  */
 export function getApiBaseUrl() {
   const fromEnv = process.env.EXPO_PUBLIC_API_URL;
   if (fromEnv) return fromEnv.replace(/\/$/, '');
   if (Platform.OS === 'web') return 'http://localhost:8080';
-  const scriptURL = NativeModules?.SourceCode?.scriptURL || '';
-  const host = scriptURL.split('://')[1]?.split(/[:/]/)[0];
+  const host = devServerHost();
   return host ? `http://${host}:8080` : 'http://localhost:8080';
+}
+
+/**
+ * Expo 개발 서버(Metro)를 띄운 PC의 주소. 예: "192.168.0.15:8081" → "192.168.0.15"
+ * 새 아키텍처에서는 NativeModules.SourceCode가 비어 있어 expo-constants를 먼저 본다.
+ */
+function devServerHost() {
+  const candidates = [
+    Constants.expoConfig?.hostUri,
+    Constants.expoGoConfig?.debuggerHost,
+    Constants.linkingUri,
+    NativeModules?.SourceCode?.scriptURL,
+  ];
+  for (const value of candidates) {
+    if (!value) continue;
+    const host = String(value).replace(/^[a-z]+:\/\//i, '').split(/[:/?]/)[0];
+    if (host && host !== 'localhost' && host !== '127.0.0.1') return host;
+  }
+  return null;
 }
 
 // ---------- 저장소: 휴대폰은 SecureStore, 웹은 localStorage ----------
@@ -63,14 +83,22 @@ function newDeviceId() {
 async function request(path, { method = 'GET', headers = {}, body, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // 연결 문제를 바로 진단할 수 있게 실패 안내에 접속하려던 서버 주소를 함께 보여 준다
+  const baseUrl = getApiBaseUrl();
   let res;
   try {
-    res = await fetch(`${getApiBaseUrl()}${path}`, { method, headers, body, signal: controller.signal });
+    res = await fetch(`${baseUrl}${path}`, { method, headers, body, signal: controller.signal });
   } catch (err) {
+    // 개발 중 원인 확인용: 원래 오류(예: "Network request failed")를 Expo 터미널에 남긴다
+    if (__DEV__) console.warn('[요청 실패]', method, path, err?.name, err?.message);
     if (err?.name === 'AbortError') {
-      throw new ApiError(0, 'CLIENT_TIMEOUT', '응답이 너무 오래 걸려요. 잠시 후 다시 시도해 주세요.');
+      throw new ApiError(0, 'CLIENT_TIMEOUT', `응답이 너무 오래 걸려요. 잠시 후 다시 시도해 주세요.\n(서버: ${baseUrl})`);
     }
-    throw new ApiError(0, 'NETWORK', '서버에 연결할 수 없어요. 서버가 켜져 있는지, 같은 와이파이인지 확인해 주세요.');
+    throw new ApiError(
+      0,
+      'NETWORK',
+      `서버에 연결할 수 없어요. 서버가 켜져 있는지, 같은 와이파이인지 확인해 주세요.\n(서버: ${baseUrl})`
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -138,7 +166,12 @@ async function appendImage(form, field, uri) {
     const blob = await (await fetch(image.uri)).blob();
     form.append(field, blob, `${field}.jpg`);
   } else {
-    form.append(field, { uri: image.uri, name: `${field}.jpg`, type: 'image/jpeg' });
+    // Expo SDK 58의 fetch는 RN 방식 {uri, name, type} 첨부를 지원하지 않는다
+    // ("Unsupported FormDataPart implementation"). expo-file-system의 File(Blob 호환)로 첨부한다.
+    const fileUri = /^[a-z]+:\/\//i.test(image.uri) ? image.uri : `file://${image.uri}`;
+    const file = new File(fileUri);
+    if (__DEV__) console.warn('[사진 준비]', field, `${image.width}x${image.height}`, `${file.size} bytes`, file.type);
+    form.append(field, file);
   }
 }
 

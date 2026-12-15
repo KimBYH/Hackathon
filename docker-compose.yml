@@ -1,0 +1,46 @@
+# 세 서버를 한 번에 실행한다. DB·사진 저장소는 Supabase(클라우드)를 그대로 쓴다.
+#   실행:  docker compose up -d --build
+#   로그:  docker compose logs -f ai-server   (토큰 사용량은 여기서 "tokens" 줄)
+#   종료:  docker compose down
+# 비밀값은 각 폴더의 .env에서 읽는다 (ai-server/.env, back/.env). 이미지에는 들어가지 않는다.
+
+services:
+  ai-server:
+    build: ./ai-server
+    image: fitai/ai-server:local
+    env_file:
+      - path: ./ai-server/.env
+        required: false
+    # FastAPI는 Spring만 호출하므로 이 PC에서만 열어 둔다 (/docs 확인용)
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  back:
+    build: ./back
+    image: fitai/back:local
+    env_file:
+      - path: ./back/.env
+        required: false
+    environment:
+      # 컨테이너끼리는 서비스 이름으로 부른다 (.env의 localhost 값을 덮어씀)
+      AI_SERVER_URL: http://ai-server:8000
+    depends_on:
+      ai-server:
+        condition: service_healthy
+    # 휴대폰(Expo Go)이 같은 와이파이에서 접속하므로 모든 네트워크에 연다
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./front
+      args:
+        EXPO_PUBLIC_API_URL: ${EXPO_PUBLIC_API_URL:-}
+    image: fitai/web:local
+    depends_on:
+      - back
+    ports:
+      - "8081:80"
+    restart: unless-stopped

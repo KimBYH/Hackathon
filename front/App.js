@@ -470,6 +470,8 @@ export default function App() {
       setResultSource('analysis');
       setStep('result');
     } catch (err) {
+      // 개발 중 원인 확인용: Expo 터미널에 상태 코드·오류 코드·문구가 찍힌다 (사진·토큰은 남기지 않음)
+      if (__DEV__) console.warn('[분석 실패]', err?.status, err?.code, err?.message);
       const title = err?.code === 'INVALID_PHOTO' ? '사진을 다시 확인해 주세요' : '분석에 실패했어요';
       const message = err?.message || '잠시 후 다시 시도해 주세요.';
       notify(title, message);
