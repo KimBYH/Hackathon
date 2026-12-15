@@ -1,0 +1,39 @@
+# 저장소 전체 공통 규칙. 각 프로젝트(front, back, ai-server)의 .gitignore도 함께 적용된다.
+
+### 비밀값 (어느 폴더에 있어도 올리지 않음) ###
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*-service-account*.json
+
+### 루트에 둔 사진·스크린샷 (개인 사진이 올라가지 않게) ###
+/*.png
+/*.jpg
+/*.jpeg
+/*.heic
+
+### 설치·빌드 결과물 ###
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.gradle/
+build/
+dist/
+
+### Claude Code 개인 설정 (공유 설정 settings.json은 올림) ###
+.claude/settings.local.json
+
+### 에디터·OS ###
+.idea/
+.vscode/
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
