@@ -433,7 +433,7 @@ class FullFlowIntegrationTest {
     void avatarAnalysisUsesProfileAndStoresNoPhoto() {
         ResponseEntity<String> res = postAvatar("""
                 {"build":"athletic","skin":"sand","occasion":"wedding","stylePrefs":["classic","dandy"],
-                 "bodyConcern":"none","feelsLikeC":12.6}""");
+                 "bodyConcern":"none","feelsLikeC":12.6,"weightKg":64.6}""");
 
         assertThat(res.getStatusCode().value()).isEqualTo(201);
         JsonNode body = json.readTree(res.getBody());
@@ -453,11 +453,13 @@ class FullFlowIntegrationTest {
         assertThat(sent.get("style_prefs").toString()).isEqualTo("[\"classic\",\"dandy\"]");
         assertThat(sent.has("body_concern")).isFalse();                  // none → 보내지 않음
         assertThat(sent.get("feels_like_c").asInt()).isEqualTo(13);
+        assertThat(sent.get("weight_kg").asInt()).isEqualTo(65);
 
         ArgumentCaptor<Analysis> saved = ArgumentCaptor.forClass(Analysis.class);
         verify(analysisRepository).save(saved.capture());
         assertThat(saved.getValue().getSource()).isEqualTo("avatar");
         assertThat(saved.getValue().getBodyImagePath()).isNull();
+        assertThat(saved.getValue().getWeightKg()).isEqualTo(65);
         assertThat(saved.getValue().getAvatar()).contains("\"skin\":\"sand\"");
         assertThat(storageCalls).isEmpty();                               // 사진 업로드 없음
         assertThat(aiImages).isEmpty();

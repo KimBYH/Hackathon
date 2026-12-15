@@ -87,6 +87,8 @@ export function toBodyType(res) {
     // 체형 고민·체감 기온을 보냈을 때만 채워진다
     concernAdvice: a.concern_advice || null,
     weatherTip: a.weather_tip || null,
+    sizeAdvice: a.size_advice || null,
+    weightKg: res.weightKg ?? null,
     // 결과 화면 '캡슐 아이템' 카드 (mock MISSING_CAPSULE_ITEMS와 같은 모양)
     capsule: a.capsule_item
       ? {

@@ -60,6 +60,10 @@ public class Analysis implements Persistable<UUID> {
     @Column(name = "feels_like_c")
     private Integer feelsLikeC;
 
+    /** 사용자가 입력한 몸무게(kg). 입력하지 않았으면 null (DB CHECK: 30~200) */
+    @Column(name = "weight_kg")
+    private Integer weightKg;
+
     /** jsonb. FastAPI가 만든 JSON 원문(snake_case)을 그대로 저장한다. */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
@@ -130,6 +134,12 @@ public class Analysis implements Persistable<UUID> {
         a.source = SOURCE_AVATAR;
         a.avatar = avatarJson;
         return a;
+    }
+
+    /** 저장 전에 사용자가 입력한 몸무게를 붙인다 (null이면 입력 안 함) */
+    public Analysis withWeightKg(Integer weightKg) {
+        this.weightKg = weightKg;
+        return this;
     }
 
     public boolean isAvatar() {

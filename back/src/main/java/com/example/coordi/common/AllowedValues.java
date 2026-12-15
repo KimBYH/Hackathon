@@ -14,6 +14,9 @@ public final class AllowedValues {
     public static final Set<String> AVATAR_SKINS = Set.of("pale", "natural", "sand", "bronze");
     /** 한 분석의 코디 수 (outfits 배열 길이) */
     public static final int OUTFIT_COUNT = 3;
+    /** 사용자가 직접 입력한 몸무게(kg) 범위. ai-server/schemas.py WEIGHT_RANGE, DB CHECK와 같다 */
+    public static final int MIN_WEIGHT_KG = 30;
+    public static final int MAX_WEIGHT_KG = 200;
     public static final int MIN_FEELS_LIKE_C = -30;
     public static final int MAX_FEELS_LIKE_C = 45;
     /** ai-server/schemas.py StylePref와 같은 12종. 비어 있으면 AI 추천 모드. */

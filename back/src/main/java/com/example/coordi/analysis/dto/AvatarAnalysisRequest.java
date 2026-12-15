@@ -11,6 +11,7 @@ public record AvatarAnalysisRequest(
         @Schema(description = "work | date | weekend | daily | wedding") String occasion,
         @Schema(description = "0~3개, 비우면 AI 추천") List<String> stylePrefs,
         @Schema(description = "선택: legs | shoulder | belly | skinny | height | none") String bodyConcern,
-        @Schema(description = "선택: 체감 기온 °C (-30~45)") Double feelsLikeC
+        @Schema(description = "선택: 체감 기온 °C (-30~45)") Double feelsLikeC,
+        @Schema(description = "선택: 몸무게 kg (30~200), 핏·사이즈 추천에 참고") Double weightKg
 ) {
 }

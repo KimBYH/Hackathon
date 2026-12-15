@@ -61,6 +61,9 @@ public class AiClient {
         if (req.feelsLikeC() != null) {
             body.part("feels_like_c", String.valueOf(req.feelsLikeC()));
         }
+        if (req.weightKg() != null) {
+            body.part("weight_kg", String.valueOf(req.weightKg()));
+        }
 
         AiResponse res = webClient.post()
                 .uri("/ai/coordi")
@@ -88,6 +91,9 @@ public class AiClient {
         }
         if (req.feelsLikeC() != null) {
             body.put("feels_like_c", req.feelsLikeC());
+        }
+        if (req.weightKg() != null) {
+            body.put("weight_kg", req.weightKg());
         }
         AiResponse res = webClient.post()
                 .uri("/ai/coordi/avatar")

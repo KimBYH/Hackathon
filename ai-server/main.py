@@ -133,6 +133,7 @@ async def coordi(
     style_prefs: Annotated[Optional[str], Form(description="쉼표 구분, 0~3개")] = None,
     body_concern: Annotated[Optional[BodyConcern], Form(description="체형 고민 (선택)")] = None,
     feels_like_c: Annotated[Optional[int], Form(ge=-30, le=45, description="체감 기온 °C (선택)")] = None,
+    weight_kg: Annotated[Optional[int], Form(ge=30, le=200, description="몸무게 kg (선택, 핏·사이즈 참고용)")] = None,
 ):
     body, body_mime = await _read_image(body_image, "body_image")
     face, face_mime = None, None
@@ -146,6 +147,7 @@ async def coordi(
             body=body, body_mime=body_mime, face=face, face_mime=face_mime,
             gender=gender, occasion=occasion, height_cm=height_cm, style_prefs=prefs,
             request_id=request.state.request_id, body_concern=body_concern, feels_like_c=feels_like_c,
+            weight_kg=weight_kg,
         )
     except gemini_client.AiTimeout:
         request.state.result = "AI_TIMEOUT"
@@ -177,7 +179,7 @@ async def coordi_avatar(request: Request, req: AvatarCoordiRequest):
             body=None, body_mime=None, face=None, face_mime=None,
             gender=req.gender, occasion=req.occasion, height_cm=req.height_cm, style_prefs=list(req.style_prefs),
             request_id=request.state.request_id, body_concern=req.body_concern, feels_like_c=req.feels_like_c,
-            avatar={"build": req.build, "skin": req.skin},
+            avatar={"build": req.build, "skin": req.skin}, weight_kg=req.weight_kg,
         )
     except gemini_client.AiTimeout:
         request.state.result = "AI_TIMEOUT"

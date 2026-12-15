@@ -65,8 +65,10 @@ public class AnalysisController {
             @Parameter(description = "체형 고민 (선택): legs | shoulder | belly | skinny | height | none")
             @RequestParam(value = "bodyConcern", required = false) String bodyConcern,
             @Parameter(description = "체감 기온 °C (선택, -30~45)")
-            @RequestParam(value = "feelsLikeC", required = false) String feelsLikeC) {
-        return analysisService.create(user, bodyImage, faceImage, occasion, stylePrefs, bodyConcern, feelsLikeC);
+            @RequestParam(value = "feelsLikeC", required = false) String feelsLikeC,
+            @RequestParam(value = "weightKg", required = false) String weightKg) {
+        return analysisService.create(user, bodyImage, faceImage, occasion, stylePrefs, bodyConcern, feelsLikeC,
+                weightKg);
     }
 
     @Operation(summary = "내 분석 기록", description = "최신순 20개. thumbnailUrl은 2분짜리 signed URL")

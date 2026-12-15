@@ -59,8 +59,8 @@ class ApiWebLayerTest {
     void createReturns201AndKeepsSnakeCaseInside() throws Exception {
         JsonMapper m = JsonMapper.builder().build();
         UUID id = UUID.randomUUID();
-        given(analysisService.create(eq(user), any(), any(), eq("work"), any(), any(), any())).willReturn(new AnalysisResponse(
-                id, OffsetDateTime.parse("2026-12-14T10:00:00+09:00"), "photo", "https://signed", "work", null, null, null,
+        given(analysisService.create(eq(user), any(), any(), eq("work"), any(), any(), any(), any())).willReturn(new AnalysisResponse(
+                id, OffsetDateTime.parse("2026-12-14T10:00:00+09:00"), "photo", "https://signed", "work", null, null, null, null,
                 m.readTree("{\"body_type\":\"역삼각형\"}"), m.readTree("[{\"title\":\"a\"}]"),
                 java.util.Arrays.asList(null, null, null), java.util.Arrays.asList(null, null, null)));
 
@@ -103,7 +103,7 @@ class ApiWebLayerTest {
 
     @Test
     void invalidPhotoIs422WithFastApiReason() throws Exception {
-        given(analysisService.create(any(), any(), any(), any(), any(), any(), any()))
+        given(analysisService.create(any(), any(), any(), any(), any(), any(), any(), any()))
                 .willThrow(new ApiException(ErrorCode.INVALID_PHOTO, "전신이 보이지 않아요"));
         mvc.perform(multipart("/api/analyses").file(body).param("occasion", "work").header("Authorization", AUTH))
                 .andExpect(status().isUnprocessableContent())
@@ -113,7 +113,7 @@ class ApiWebLayerTest {
 
     @Test
     void unexpectedExceptionIs500Json() throws Exception {
-        given(analysisService.create(any(), any(), any(), any(), any(), any(), any())).willThrow(new IllegalStateException("boom"));
+        given(analysisService.create(any(), any(), any(), any(), any(), any(), any(), any())).willThrow(new IllegalStateException("boom"));
         mvc.perform(multipart("/api/analyses").file(body).param("occasion", "work").header("Authorization", AUTH))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.errorCode").value("INTERNAL_ERROR"))

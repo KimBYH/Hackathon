@@ -52,7 +52,7 @@ public class AnalysisService {
      */
     public AnalysisResponse create(User user, MultipartFile bodyImageFile, MultipartFile faceImageFile,
                                    String occasionRaw, String stylePrefsRaw,
-                                   String bodyConcernRaw, String feelsLikeRaw) {
+                                   String bodyConcernRaw, String feelsLikeRaw, String weightRaw) {
         // 1. 사용자: 컨트롤러에서 토큰으로 이미 확인됨(@AuthUser)
         UUID userId = user.getId();
 
@@ -64,11 +64,12 @@ public class AnalysisService {
         List<String> stylePrefs = validator.stylePrefs(stylePrefsRaw);
         String bodyConcern = validator.bodyConcern(bodyConcernRaw);
         Integer feelsLikeC = validator.feelsLikeC(feelsLikeRaw);
+        Integer weightKg = validator.weightKg(weightRaw);
 
         // 3. FastAPI 호출
         AiResponse ai = aiClient.requestCoordi(new AiRequest(
                 bodyImage, faceImage, user.getGender(), user.getHeightCm(), occasion, stylePrefs,
-                bodyConcern, feelsLikeC));
+                bodyConcern, feelsLikeC, weightKg));
 
         // 4. 사진 부적합 → 저장 없이 422
         if (!ai.valid()) {
@@ -97,7 +98,7 @@ public class AnalysisService {
             saved = analysisRepository.save(Analysis.done(
                     analysisId, userId, bodyPath, facePath, occasion,
                     stylePrefs.toArray(String[]::new), bodyConcern, feelsLikeC,
-                    ai.analysis().toString(), ai.outfits().toString()));
+                    ai.analysis().toString(), ai.outfits().toString()).withWeightKg(weightKg));
         } catch (RuntimeException e) {
             // 업로드 또는 저장 실패 → 이미 올린 사진을 지워 고아 파일을 남기지 않는다
             storage.deleteQuietly(uploaded);
@@ -123,16 +124,19 @@ public class AnalysisService {
         List<String> stylePrefs = validator.stylePrefsList(req.stylePrefs());
         String bodyConcern = validator.bodyConcern(req.bodyConcern());
         Integer feelsLikeC = validator.feelsLikeNumber(req.feelsLikeC());
+        Integer weightKg = validator.weightKgNumber(req.weightKg());
 
         AiResponse ai = aiClient.requestAvatarCoordi(new AvatarAiRequest(
-                user.getGender(), user.getHeightCm(), build, skin, occasion, stylePrefs, bodyConcern, feelsLikeC));
+                user.getGender(), user.getHeightCm(), build, skin, occasion, stylePrefs, bodyConcern, feelsLikeC,
+                weightKg));
 
         Map<String, String> avatar = new LinkedHashMap<>();
         avatar.put("build", build);
         avatar.put("skin", skin);
         Analysis saved = analysisRepository.save(Analysis.avatarDone(
                 UUID.randomUUID(), user.getId(), occasion, stylePrefs.toArray(String[]::new), bodyConcern, feelsLikeC,
-                jsonMapper.writeValueAsString(avatar), ai.analysis().toString(), ai.outfits().toString()));
+                jsonMapper.writeValueAsString(avatar), ai.analysis().toString(), ai.outfits().toString())
+                .withWeightKg(weightKg));
         return toResponse(saved, null, Map.of(), ai.analysis(), ai.outfits());
     }
 
@@ -248,7 +252,7 @@ public class AnalysisService {
         Map<String, String> images = readImages(a);
         return new AnalysisResponse(
                 a.getId(), a.getCreatedAt(), a.getSource(), bodyImageUrl, a.getOccasion(),
-                a.getBodyConcern(), a.getFeelsLikeC(), readJson(a.getAvatar()), analysis, outfits,
+                a.getBodyConcern(), a.getFeelsLikeC(), a.getWeightKg(), readJson(a.getAvatar()), analysis, outfits,
                 imageUrls(images, signedUrls, KIND_OUTFIT), imageUrls(images, signedUrls, KIND_FITTING));
     }
 

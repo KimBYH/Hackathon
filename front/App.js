@@ -138,11 +138,10 @@ export default function App() {
   const [shopSheet, setShopSheet] = useState(null);
   // 사진 모드 추가 정보(선택): 키(cm, 문자열 입력값)와 얼굴 정면 사진
   const [photoHeight, setPhotoHeight] = useState('');
+  // 몸무게(kg, 선택). 사진·가상의 나 둘 다 쓴다. 비우면 보내지 않는다.
+  const [weightInput, setWeightInput] = useState('');
   const [faceImage, setFaceImage] = useState(null);
   const [bodyTypeId, setBodyTypeId] = useState('STRAIGHT');
-
-  // 체형 분석 가이드선 ON/OFF 토글
-  const [showGuideLines, setShowGuideLines] = useState(true);
 
   // 결과 룩북 TOP 3 중 선택된 인덱스 (0, 1, 2)
   const [selectedLookIndex, setSelectedLookIndex] = useState(0);
@@ -424,6 +423,18 @@ export default function App() {
   };
 
   // 가상의 나(아바타) 기반 분석 시작
+  // 몸무게 입력 확인. 비었으면 undefined, 범위(30~200kg) 밖이면 null(알림 후 중단)
+  const readWeight = () => {
+    const raw = weightInput.trim();
+    if (!raw) return undefined;
+    const kg = Number(raw);
+    if (!Number.isInteger(kg) || kg < 30 || kg > 200) {
+      notify('몸무게를 확인해 주세요', '몸무게는 30~200kg 사이 숫자로 입력해 주세요. 원하지 않으면 비워 두어도 돼요.');
+      return null;
+    }
+    return kg;
+  };
+
   const startAvatarAnalysis = async () => {
     // 아바타 체형 빌드에 따라 체형 ID 자동 매핑
     if (avatarBuildId === 'SLIM') {
@@ -441,6 +452,8 @@ export default function App() {
     // 3단계: 서버가 지원하는 상황이면 사진 없이 '가상의 나'로 실제 분석한다. 아니면 기존 예시(mock) 결과.
     const apiRequest = buildAnalysisRequest(selectedOccasion, selectedStyles);
     const avatarInput = buildAvatarInput(avatarBuildId, avatarSkinId);
+    const weightKg = readWeight();
+    if (weightKg === null) return;
     if (!apiRequest || !avatarInput) {
       setApiBodyType(null);
       setStep('analyzing');
@@ -460,6 +473,7 @@ export default function App() {
         stylePrefs: apiRequest.stylePrefs,
         bodyConcern: bodyCoverId,
         feelsLikeC: weatherData.isLive ? effectiveTemp : undefined,
+        weightKg,
       });
       await new Promise((r) => setTimeout(r, Math.max(0, 3000 - (Date.now() - startedAt))));
       setApiBodyType(toBodyType(res));
@@ -526,6 +540,8 @@ export default function App() {
         return;
       }
     }
+    const weightKg = readWeight();
+    if (weightKg === null) return;
 
     apiPendingRef.current = true;
     setApiBodyType(null);
@@ -536,6 +552,7 @@ export default function App() {
         imageUri: selectedImage,
         faceImageUri: faceImage,
         heightCm,
+        weightKg,
         bodyConcern: bodyCoverId,
         feelsLikeC: weatherData.isLive ? effectiveTemp : undefined,
         gender: GENDER_TO_API[selectedGender] || 'unspecified',
@@ -1168,6 +1185,21 @@ export default function App() {
               <Text style={styles.extraInfoUnit}>cm</Text>
             </View>
             <View style={styles.extraInfoRow}>
+              <Text style={styles.extraInfoLabel}>몸무게</Text>
+              <TextInput
+                style={styles.heightInput}
+                value={weightInput}
+                onChangeText={(t) => setWeightInput(t.replace(/[^0-9]/g, '').slice(0, 3))}
+                placeholder="예: 62"
+                placeholderTextColor="#94A3B8"
+                keyboardType="number-pad"
+              />
+              <Text style={styles.extraInfoUnit}>kg</Text>
+            </View>
+            <Text style={styles.weightNotice}>
+              키·몸무게를 넣으면 핏과 사이즈 고르는 법까지 맞춰 드려요. 비워 두어도 돼요.
+            </Text>
+            <View style={styles.extraInfoRow}>
               <Text style={styles.extraInfoLabel}>얼굴 사진</Text>
               {faceImage ? (
                 <>
@@ -1269,6 +1301,25 @@ export default function App() {
               </TouchableOpacity>
             </View>
           </View>
+
+          {/* 몸무게 (선택): 핏·사이즈 추천에만 쓴다 */}
+          <View style={styles.avatarControlRow}>
+            <Text style={styles.avatarControlLabel}>몸무게 (선택)</Text>
+            <View style={styles.weightInputRow}>
+              <TextInput
+                style={styles.heightInput}
+                value={weightInput}
+                onChangeText={(t) => setWeightInput(t.replace(/[^0-9]/g, '').slice(0, 3))}
+                placeholder="예: 62"
+                placeholderTextColor="#94A3B8"
+                keyboardType="number-pad"
+              />
+              <Text style={styles.extraInfoUnit}>kg</Text>
+            </View>
+          </View>
+          <Text style={styles.weightNotice}>
+            키·몸무게를 넣으면 핏과 사이즈 고르는 법까지 맞춰 드려요. 비워 두어도 돼요.
+          </Text>
 
           {/* 체형 골격 빌드 선택 */}
           <View style={styles.avatarControlSection}>
@@ -1509,14 +1560,17 @@ export default function App() {
     });
 
     const getScanStepText = () => {
+      // 실제로 하는 일만 적는다 (AI는 사진·입력값을 보고 체형을 판단한 뒤 코디를 고른다)
       if (scanSeconds === 0) {
         return inputMode === 'avatar'
-          ? `01. 가상의 나(${avatarHeight}cm · ${currentBuild.label}) 골격 키포인트 33개소 추출 중...`
-          : '01. 전신 실루엣 및 33개 관절 키포인트 추출 중...';
+          ? `01. 가상의 나(${avatarHeight}cm · ${currentBuild.label}) 정보를 AI에 보내는 중...`
+          : '01. 사진을 AI에 보내는 중...';
       } else if (scanSeconds === 1) {
-        return '02. 어깨-허리-골반 황금비율 및 골격 체형 판별 중...';
+        return inputMode === 'avatar'
+          ? '02. 키·체형·피부 톤으로 체형 특징을 정리하는 중...'
+          : '02. 사진에서 체형·비율·피부 톤을 살펴보는 중...';
       } else {
-        return '03. 실시간 날씨·체질·퍼스널컬러 연계 룩북 & 가상 피팅룸 준비 완료!';
+        return '03. 체형과 상황에 맞는 코디 3세트를 고르는 중...';
       }
     };
 
@@ -1529,7 +1583,7 @@ export default function App() {
           <Text style={styles.scanTitle}>
             {inputMode === 'avatar' ? '가상의 나 디지털 트윈 스캔' : 'AI 실루엣 & 골격 스캔'}
           </Text>
-          <Text style={styles.scanSub}>약 3초 동안 정밀 신체 치수와 황금비율을 측정합니다.</Text>
+          <Text style={styles.scanSub}>AI가 체형을 분석하고 코디를 고르고 있어요. 보통 10~20초 걸려요.</Text>
         </View>
 
         {/* 스캔 프레임 & 레이저 애니메이션 */}
@@ -1543,18 +1597,7 @@ export default function App() {
           )}
           <View style={styles.scanGridOverlay} />
 
-          {/* 인체 관절 키포인트 오버레이 */}
-          <View style={[styles.jointPoint, { top: '15%', left: '50%' }]} />
-          <View style={[styles.jointPoint, { top: '28%', left: '38%' }]} />
-          <View style={[styles.jointPoint, { top: '28%', left: '62%' }]} />
-          <View style={[styles.jointPoint, { top: '48%', left: '46%' }]} />
-          <View style={[styles.jointPoint, { top: '48%', left: '54%' }]} />
-          <View style={[styles.jointPoint, { top: '58%', left: '42%' }]} />
-          <View style={[styles.jointPoint, { top: '58%', left: '58%' }]} />
-          <View style={[styles.jointPoint, { top: '78%', left: '40%' }]} />
-          <View style={[styles.jointPoint, { top: '78%', left: '60%' }]} />
-
-          {/* 움직이는 골드 레이저 라인 */}
+          {/* 움직이는 골드 레이저 라인 (진행 중 표시용. 실제 위치를 짚는 점은 그리지 않는다) */}
           <Animated.View style={[styles.laserBeam, { transform: [{ translateY }] }]}>
             <View style={styles.laserGlow} />
           </Animated.View>
@@ -1566,7 +1609,8 @@ export default function App() {
             <View
               style={[
                 styles.scanProgressBarFill,
-                { width: scanSeconds === 0 ? '33%' : scanSeconds === 1 ? '66%' : '100%' },
+                // 응답이 올 때까지 100%를 채우지 않는다 (서버 응답은 3초보다 오래 걸린다)
+                { width: scanSeconds === 0 ? '30%' : scanSeconds === 1 ? '60%' : '85%' },
               ]}
             />
           </View>
@@ -1613,65 +1657,15 @@ export default function App() {
         {inputMode === 'photo' && selectedImage ? (
           <View style={styles.photoGuideCard}>
             <View style={styles.photoGuideContainer}>
+              {/* 사진 위 어깨선·허리선·골반선은 실제 위치가 아니라 고정 높이(28/48/58%)여서 그리지 않는다 */}
               <Image source={{ uri: selectedImage }} style={styles.resultPhoto} resizeMode="contain" />
-
-              {/* 가이드선 토글 버튼 */}
-              <TouchableOpacity
-                style={[styles.guideToggleBtn, showGuideLines && styles.guideToggleBtnActive]}
-                onPress={() => setShowGuideLines(!showGuideLines)}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.guideToggleBtnText}>
-                  {showGuideLines ? '👁️ 가이드선 ON' : '🚫 가이드선 OFF'}
-                </Text>
-              </TouchableOpacity>
-
-              {/* 인터랙티브 골격 가이드선 오버레이 */}
-              {showGuideLines && (
-                <View style={styles.guideLinesOverlay}>
-                  {/* 어깨선 */}
-                  <View style={[styles.guideLineRow, { top: '28%' }]}>
-                    <View style={styles.guideLineDashed} />
-                    <View style={styles.guideLineBadge}>
-                      <Text style={styles.guideLineBadgeText}>
-                        어깨선{currentBodyType.metrics.shoulderScore != null ? ` · ${currentBodyType.metrics.shoulderScore}점` : ''}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* 허리선 */}
-                  <View style={[styles.guideLineRow, { top: '48%' }]}>
-                    <View style={[styles.guideLineDashed, { borderColor: '#10B981' }]} />
-                    <View style={[styles.guideLineBadge, { backgroundColor: '#10B981' }]}>
-                      <Text style={styles.guideLineBadgeText}>허리 밸런스선</Text>
-                    </View>
-                  </View>
-
-                  {/* 골반선 */}
-                  <View style={[styles.guideLineRow, { top: '58%' }]}>
-                    <View style={[styles.guideLineDashed, { borderColor: '#3B82F6' }]} />
-                    <View style={[styles.guideLineBadge, { backgroundColor: '#3B82F6' }]}>
-                      <Text style={styles.guideLineBadgeText}>
-                        골반선{currentBodyType.metrics.hipScore != null ? ` · ${currentBodyType.metrics.hipScore}점` : ''}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* 하단 비율 배지 (서버 결과에는 수치 비율이 없어 숨김) */}
-                  {currentBodyType.metrics.upperLowerRatio != null && (
-                    <View style={styles.guideBottomRatioBadge}>
-                      <Text style={styles.guideBottomRatioText}>
-                        상·하체 비율 {currentBodyType.metrics.upperLowerRatio}
-                      </Text>
-                    </View>
-                  )}
-                </View>
-              )}
             </View>
           </View>
         ) : null}
 
-        {/* 2. [신규 핵심] 가상의 나 실시간 피팅룸 (Virtual Try-On Room) */}
+        {/* 2. [신규 핵심] 가상의 나 실시간 피팅룸 (Virtual Try-On Room)
+            '가상의 나'로 분석했을 때만 보인다. 내 사진으로 분석하면 룩북의 "내 사진에 입혀 보기"(AI 가상 피팅)를 쓴다. */}
+        {inputMode === 'avatar' ? (
         <View style={styles.virtualFittingCard}>
           <View style={styles.fittingHeader}>
             <View style={styles.fittingBadge}>
@@ -1762,6 +1756,7 @@ export default function App() {
             </ScrollView>
           </View>
         </View>
+        ) : null}
 
         {/* 3. 체형 진단 타이틀 카드 (Navy & Amber Signature) */}
         <View style={styles.bodyTypeDiagnosisCard}>
@@ -1924,6 +1919,19 @@ export default function App() {
             </View>
           </View>
         </View>
+
+        {/* 6-1. 키·몸무게 맞춤 핏 가이드: 몸무게를 넣고 AI가 size_advice를 준 경우에만 */}
+        {currentBodyType.fromApi && currentBodyType.sizeAdvice ? (
+          <View style={styles.sizeFitCard}>
+            <Text style={styles.sizeFitTitle}>📏 키·몸무게 맞춤 핏 가이드</Text>
+            {currentBodyType.weightKg != null ? (
+              <Text style={styles.sizeFitBadge}>
+                몸무게 {currentBodyType.weightKg}kg 반영 · 룩북 3세트의 핏·기장도 이 기준으로 골랐어요
+              </Text>
+            ) : null}
+            <Text style={styles.sizeFitText}>AI: {currentBodyType.sizeAdvice}</Text>
+          </View>
+        ) : null}
 
         {/* 7. 실시간 기상청 & 체질 보정 레이어링 카드 */}
         <View style={styles.weatherGuideCard}>
@@ -4268,6 +4276,49 @@ const styles = StyleSheet.create({
   },
   genBtnAccentText: {
     color: '#14213D',
+  },
+  weightNotice: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 4,
+    marginBottom: 8,
+    lineHeight: 16,
+  },
+  weightInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  sizeFitCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#FCA311',
+  },
+  sizeFitTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#14213D',
+    marginBottom: 6,
+  },
+  sizeFitBadge: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#B45309',
+    backgroundColor: '#FEF3C7',
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    overflow: 'hidden',
+    marginBottom: 8,
+  },
+  sizeFitText: {
+    fontSize: 13,
+    color: '#334155',
+    lineHeight: 20,
   },
   genNotice: {
     fontSize: 11,

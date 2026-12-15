@@ -185,3 +185,12 @@ def test_new_fields_optional(client, fake):
     assert post(client, files=files, data={"gender": "male", "occasion": "work"}).status_code == 200
     call = fake["calls"][0]
     assert call["body_concern"] is None and call["feels_like_c"] is None
+
+
+def test_weight_forwarded_and_validated(client, fake):
+    files = {"body_image": ("b.jpg", JPEG, "image/jpeg")}
+    assert post(client, files=files, data={"gender": "male", "occasion": "work", "weight_kg": "72"}).status_code == 200
+    assert fake["calls"][0]["weight_kg"] == 72
+    for bad in ("29", "201", "heavy"):
+        assert post(client, files=files, data={"gender": "male", "occasion": "work", "weight_kg": bad}).status_code == 422
+    assert len(fake["calls"]) == 1

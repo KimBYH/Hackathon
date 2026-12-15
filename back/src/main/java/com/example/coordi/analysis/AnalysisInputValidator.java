@@ -66,6 +66,32 @@ public class AnalysisInputValidator {
         return stylePrefs(String.join(",", raw));
     }
 
+    /** 몸무게(kg). 소수는 반올림. 비었으면 null. 30~200 밖이면 BAD_REQUEST */
+    public Integer weightKg(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        double v;
+        try {
+            v = Double.parseDouble(raw.trim());
+        } catch (NumberFormatException e) {
+            throw badRequest();
+        }
+        if (Double.isNaN(v)) {
+            throw badRequest();
+        }
+        long rounded = Math.round(v);
+        if (rounded < AllowedValues.MIN_WEIGHT_KG || rounded > AllowedValues.MAX_WEIGHT_KG) {
+            throw badRequest();
+        }
+        return (int) rounded;
+    }
+
+    /** JSON 숫자로 받은 몸무게. 규칙은 문자열과 같다. */
+    public Integer weightKgNumber(Double raw) {
+        return raw == null ? null : weightKg(String.valueOf(raw));
+    }
+
     /** JSON 숫자로 받은 체감 기온. 규칙은 문자열과 같다. */
     public Integer feelsLikeNumber(Double raw) {
         return raw == null ? null : feelsLikeC(String.valueOf(raw));

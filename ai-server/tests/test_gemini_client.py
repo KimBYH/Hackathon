@@ -106,11 +106,11 @@ def test_invalid_photo_is_normalized():
 
 def test_prompt_defaults_and_labels():
     p = gc.build_prompt("unspecified", "daily")
-    assert "성별: 미입력 / 키: 미입력 / 선호 스타일: 없음 (AI 추천) / 상황: 데일리" in p
+    assert "성별: 미입력 / 키: 미입력 / 몸무게: 미입력 / 선호 스타일: 없음 (AI 추천) / 상황: 데일리" in p
     assert "keep, extend, try" in p and "amekaji(아메카지)" in p
     assert "price_min, price_max" in p
     p = gc.build_prompt("female", "work", 165, ["minimal", "classic"], has_face=True)
-    assert "성별: 여성 / 키: 165cm / 선호 스타일: 미니멀, 클래식 / 상황: 출근" in p
+    assert "성별: 여성 / 키: 165cm / 몸무게: 미입력 / 선호 스타일: 미니멀, 클래식 / 상황: 출근" in p
     assert "두 번째 이미지는 얼굴 정면 사진" in p
     assert "선호 스타일(minimal, classic) 안에서만" in p and "keep, extend, try" not in p
 
@@ -313,3 +313,24 @@ def test_prompt_has_brand_rule():
     p = gc.build_prompt("male", "work")
     assert "15. 각 세트의 brands" in p and "지어내지 않는다" in p
     assert "15. 각 세트의 brands" in gc.build_prompt("male", "work", avatar={"build": "slim", "skin": "pale"})
+
+
+# ---------- 몸무게 ----------
+
+def test_prompt_includes_weight_and_rules():
+    p = gc.build_prompt("female", "date", 163, [], weight_kg=55)
+    assert "몸무게: 55kg" in p and "16. 몸무게가" in p and "몸무게로 몸을 판단하는 말" in p
+    assert "몸무게: 미입력" in gc.build_prompt("female", "date")
+    assert "몸무게: 70kg" in gc.build_prompt("male", "work", 175, avatar={"build": "slim", "skin": "pale"}, weight_kg=70)
+
+
+def test_size_advice_required_only_when_weight_sent():
+    res = CoordiResponse.model_validate(OK)
+    with pytest.raises(ValueError):
+        check_against_request(res, "work", None, weight_kg=60)
+    ok = CoordiResponse.model_validate(_broken(lambda d: d["analysis"].update(size_advice="레귤러 핏을 고르세요.")))
+    check_against_request(ok, "work", None, weight_kg=60)
+    assert ok.analysis.size_advice
+    extra = CoordiResponse.model_validate(_broken(lambda d: d["analysis"].update(size_advice="x")))
+    check_against_request(extra, "work", None)
+    assert extra.analysis.size_advice is None

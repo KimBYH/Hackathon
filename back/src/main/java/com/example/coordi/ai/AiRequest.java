@@ -12,6 +12,7 @@ public record AiRequest(
         String occasion,
         List<String> stylePrefs,
         String bodyConcern,    // nullable
-        Integer feelsLikeC     // nullable
+        Integer feelsLikeC,    // nullable
+        Integer weightKg       // nullable
 ) {
 }

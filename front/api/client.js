@@ -189,6 +189,7 @@ export async function requestAnalysis({
   stylePrefs = [],
   bodyConcern,
   feelsLikeC,
+  weightKg,
 }) {
   const token = await syncUser({ gender, heightCm });
   const form = new FormData();
@@ -198,6 +199,7 @@ export async function requestAnalysis({
   if (stylePrefs.length) form.append('stylePrefs', stylePrefs.join(','));
   if (bodyConcern && bodyConcern !== 'none') form.append('bodyConcern', bodyConcern);
   if (typeof feelsLikeC === 'number' && Number.isFinite(feelsLikeC)) form.append('feelsLikeC', String(feelsLikeC));
+  if (Number.isInteger(weightKg)) form.append('weightKg', String(weightKg));
 
   return request('/api/analyses', {
     method: 'POST',
@@ -222,11 +224,13 @@ export async function requestAvatarAnalysis({
   stylePrefs = [],
   bodyConcern,
   feelsLikeC,
+  weightKg,
 }) {
   const token = await syncUser({ gender, heightCm });
   const body = { build, skin, occasion, stylePrefs };
   if (bodyConcern && bodyConcern !== 'none') body.bodyConcern = bodyConcern;
   if (typeof feelsLikeC === 'number' && Number.isFinite(feelsLikeC)) body.feelsLikeC = feelsLikeC;
+  if (Number.isInteger(weightKg)) body.weightKg = weightKg;
   return request('/api/analyses/avatar', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

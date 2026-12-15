@@ -51,7 +51,7 @@ class AiClientTest {
 
     static AiRequest request() {
         ImageFile jpeg = new ImageFile(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}, ImageFile.ImageType.JPEG);
-        return new AiRequest(jpeg, null, "male", 175, "work", List.of("minimal", "casual"), "shoulder", -3);
+        return new AiRequest(jpeg, null, "male", 175, "work", List.of("minimal", "casual"), "shoulder", -3, 68);
     }
 
     static HttpHandler respond(int status, String body) {
@@ -90,6 +90,7 @@ class AiClientTest {
                 .contains("name=\"style_prefs\"").contains("minimal,casual")
                 .contains("name=\"body_concern\"").contains("shoulder")
                 .contains("name=\"feels_like_c\"").contains("-3")
+                .contains("name=\"weight_kg\"").contains("68")
                 .doesNotContain("face_image");
     }
 

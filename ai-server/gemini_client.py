@@ -1,6 +1,6 @@
 """Gemini 호출 모듈: 프롬프트 조립 → Gemini 호출 → 응답 검증 → 1회 재시도.
 
-시간 예산은 재시도를 포함한 전체 GEMINI_TIMEOUT_SEC(기본 25초)다.
+시간 예산은 재시도를 포함한 전체 GEMINI_TIMEOUT_SEC(기본 35초)다.
 Spring이 30초에서 끊으므로, 그 전에 반드시 결과나 오류를 돌려준다.
 
 대체 모델(GEMINI_FALLBACK_MODEL)이 있으면 기본 모델이 과부하(503 등)·무응답일 때 재시도를 대체 모델로 보낸다.
@@ -32,7 +32,7 @@ SHARED_RULES_MARKER = "3. 인종"
 MIN_RETRY_SEC = 6.0
 MAX_ATTEMPTS = 2
 # 대체 모델이 있을 때 1차 시도의 상한. 기본 모델이 응답 없이 매달리면 여기서 끊고 대체 모델로 넘어간다.
-FIRST_ATTEMPT_CAP_SEC = 15.0
+FIRST_ATTEMPT_CAP_SEC = 22.0
 
 GENDER_LABELS = {"male": "남성", "female": "여성", "unspecified": "미입력"}
 OCCASION_LABELS = {
@@ -100,7 +100,7 @@ class AiTimeout(Exception):
 
 
 def timeout_sec() -> float:
-    return float(os.getenv("GEMINI_TIMEOUT_SEC", "25"))
+    return float(os.getenv("GEMINI_TIMEOUT_SEC", "35"))
 
 
 def primary_model() -> str:
@@ -145,6 +145,7 @@ def build_prompt(
     body_concern: str | None = None,
     feels_like_c: int | None = None,
     avatar: dict | None = None,
+    weight_kg: int | None = None,
 ) -> str:
     """입력 값은 main.py에서 이미 검증됐다고 가정한다. avatar={build, skin}이면 사진 없는 아바타 프롬프트."""
     styles = ", ".join(STYLE_LABELS[s] for s in style_prefs) if style_prefs else "없음 (AI 추천)"
@@ -155,6 +156,7 @@ def build_prompt(
         style_rule=style_rule,
         gender=GENDER_LABELS[gender],
         height_cm=f"{height_cm}cm" if height_cm is not None else "미입력",
+        weight=f"{weight_kg}kg" if weight_kg is not None else "미입력",
         style_prefs=styles,
         occasion=occasion,
         occasion_label=OCCASION_LABELS[occasion],
@@ -195,7 +197,8 @@ def usage_summary(res) -> str | None:
 
 async def _call_once(model: str, contents: list, occasion: str, style_prefs: list[str],
                      request_id: str = "-", body_concern: str | None = None,
-                     feels_like_c: int | None = None, avatar: dict | None = None) -> CoordiResponse:
+                     feels_like_c: int | None = None, avatar: dict | None = None,
+                     weight_kg: int | None = None) -> CoordiResponse:
     res = await _client().aio.models.generate_content(model=model, contents=contents, config=_CONFIG)
     # 형식이 틀려 재시도하는 회차도 요금이 나가므로 검증 전에 기록한다
     usage = usage_summary(res)
@@ -207,7 +210,7 @@ async def _call_once(model: str, contents: list, occasion: str, style_prefs: lis
     parsed = CoordiResponse.model_validate_json(res.text)
     if avatar is not None and not parsed.valid:
         raise ValueError("아바타 모드인데 valid=false")
-    check_against_request(parsed, occasion, style_prefs, body_concern, feels_like_c)
+    check_against_request(parsed, occasion, style_prefs, body_concern, feels_like_c, weight_kg)
     return parsed
 
 
@@ -242,6 +245,7 @@ async def request_coordi(
     body_concern: str | None = None,
     feels_like_c: int | None = None,
     avatar: dict | None = None,
+    weight_kg: int | None = None,
 ) -> CoordiResponse:
     """호출 순서: [전신 이미지, (얼굴 이미지), 프롬프트]. mime은 업로드된 파일의 실제 형식을 쓴다.
     avatar={build, skin}이면 이미지 없이 프롬프트만 보낸다(3단계 '가상의 나')."""
@@ -253,7 +257,8 @@ async def request_coordi(
         if face:
             contents.append(types.Part.from_bytes(data=face, mime_type=face_mime or "image/jpeg"))
     contents.append(build_prompt(gender, occasion, height_cm, style_prefs, has_face=bool(face) and avatar is None,
-                                 body_concern=body_concern, feels_like_c=feels_like_c, avatar=avatar))
+                                 body_concern=body_concern, feels_like_c=feels_like_c, avatar=avatar,
+                                 weight_kg=weight_kg))
 
     deadline = time.monotonic() + timeout_sec()
     fallback = fallback_model()
@@ -263,7 +268,9 @@ async def request_coordi(
         remaining = deadline - time.monotonic()
         limit = min(remaining, FIRST_ATTEMPT_CAP_SEC) if attempt == 1 and fallback else remaining
         try:
-            result = await asyncio.wait_for(_call_once(model, contents, occasion, style_prefs, request_id, body_concern, feels_like_c, avatar),
+            result = await asyncio.wait_for(
+                _call_once(model, contents, occasion, style_prefs, request_id, body_concern, feels_like_c, avatar,
+                           weight_kg),
                 timeout=limit)
             log.info("req=%s attempt=%d model=%s ok", request_id, attempt, model)
             if avatar is not None:

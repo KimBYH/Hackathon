@@ -76,6 +76,21 @@ class AnalysisInputValidatorTest {
     }
 
     @Test
+    void weightKg() {
+        assertThat(v.weightKg(null)).isNull();
+        assertThat(v.weightKg(" ")).isNull();
+        assertThat(v.weightKg("62.5")).isEqualTo(63);
+        assertThat(v.weightKg("30")).isEqualTo(30);
+        assertThat(v.weightKg("200")).isEqualTo(200);
+        assertThat(v.weightKgNumber(null)).isNull();
+        assertThat(v.weightKgNumber(71.2)).isEqualTo(71);
+        assertBadRequest(() -> v.weightKg("29"));
+        assertBadRequest(() -> v.weightKg("201"));
+        assertBadRequest(() -> v.weightKg("heavy"));
+        assertBadRequest(() -> v.weightKg("NaN"));
+    }
+
+    @Test
     void stylePrefs() {
         assertThat(v.stylePrefs(null)).isEmpty();
         assertThat(v.stylePrefs(" ")).isEmpty();

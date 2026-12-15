@@ -27,6 +27,8 @@ OCCASIONS: tuple[str, ...] = Occasion.__args__
 STYLE_PREFS: tuple[str, ...] = StylePref.__args__
 BODY_CONCERNS: tuple[str, ...] = BodyConcern.__args__
 FEELS_LIKE_RANGE = (-30, 45)
+# 사용자가 직접 입력한 몸무게(kg) 허용 범위. AI가 추정하지는 않는다.
+WEIGHT_RANGE = (30, 200)
 MAX_STYLE_PREFS = 3
 
 DEFAULT_INVALID_REASON = "어깨부터 발목까지 보이게 다시 찍어 주세요"
@@ -59,6 +61,8 @@ class Analysis(BaseModel):
     concern_advice: Optional[str] = None
     # 체감 기온을 보냈을 때 그 기온에 맞는 레이어링 요령. 기온이 없으면 null.
     weather_tip: Optional[str] = None
+    # 사용자가 몸무게를 입력했을 때 키·몸무게를 핏·사이즈 선택에 어떻게 반영했는지. 없으면 null.
+    size_advice: Optional[str] = None
     # 옷장에 하나 더하면 코디 폭이 넓어지는 아이템 (앱 "캡슐 아이템")
     capsule_item: Optional["CapsuleItem"] = None
 
@@ -138,6 +142,7 @@ def check_against_request(
     style_prefs: list[str] | None = None,
     body_concern: str | None = None,
     feels_like_c: int | None = None,
+    weight_kg: int | None = None,
 ) -> None:
     """요청 값에 따라 달라지는 규칙. 어기면 ValueError → 재시도 대상."""
     if not res.valid:
@@ -154,6 +159,10 @@ def check_against_request(
         raise ValueError("체감 기온을 보냈는데 weather_tip이 없다")
     if feels_like_c is None:
         a.weather_tip = None
+    if weight_kg is not None and not (a.size_advice and a.size_advice.strip()):
+        raise ValueError("몸무게를 보냈는데 size_advice가 없다")
+    if weight_kg is None:
+        a.size_advice = None
     if res.outfits[0].occasion != occasion:
         raise ValueError(
             f"첫 세트 occasion이 요청 값과 다르다: {res.outfits[0].occasion} != {occasion}"
@@ -191,6 +200,7 @@ class AvatarCoordiRequest(BaseModel):
     style_prefs: list[StylePref] = Field(default_factory=list, max_length=MAX_STYLE_PREFS)
     body_concern: Optional[BodyConcern] = None
     feels_like_c: Optional[int] = Field(default=None, ge=FEELS_LIKE_RANGE[0], le=FEELS_LIKE_RANGE[1])
+    weight_kg: Optional[int] = Field(default=None, ge=WEIGHT_RANGE[0], le=WEIGHT_RANGE[1])
 
     @model_validator(mode="after")
     def _unique_prefs(self) -> "AvatarCoordiRequest":
