@@ -399,6 +399,13 @@ def test_prompt_includes_weight_and_rules():
     assert "몸무게: 70kg" in gc.build_prompt("male", "work", 175, avatar={"build": "slim", "skin": "pale"}, weight_kg=70)
 
 
+def test_prompt_has_proportion_wording_rule():
+    """체형 지표는 앱에서 '어깨' 등 이름 옆에 보이므로 부위 이름으로 시작하지 않게 한다 (사진·아바타 공통)"""
+    for p in (gc.build_prompt("male", "daily"),
+              gc.build_prompt("male", "daily", 175, avatar={"build": "slim", "skin": "pale"})):
+        assert "17. analysis.proportions" in p and "부위 이름(어깨·허리·다리)으로 시작하지 말고" in p
+
+
 def test_size_advice_required_only_when_weight_sent():
     res = CoordiResponse.model_validate(OK)
     with pytest.raises(ValueError):

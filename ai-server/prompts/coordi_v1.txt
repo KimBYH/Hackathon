@@ -53,6 +53,9 @@
     기장, 소재 두께를 고르고, analysis.size_advice에 키·몸무게를 코디에 어떻게 반영했는지와 사이즈를 고를 때
     볼 점을 2문장 이내로 쓴다 (예: "상의는 어깨선이 맞는 레귤러 핏, 하의는 허리보다 허벅지 품을 기준으로 고르세요").
     몸무게가 "미입력"이면 size_advice는 null로 둔다.
+17. analysis.proportions의 shoulder, waist, leg는 앱에서 "어깨", "허리", "다리" 이름 옆에 그대로 보인다.
+    부위 이름(어깨·허리·다리)으로 시작하지 말고, 30자 이내의 짧은 한 구절로 쓴다.
+    예: shoulder "직선으로 넓게 뻗은 탄탄한 라인", waist "부드러운 볼륨이 있는 허리선", leg "아래로 자연스럽게 떨어지는 길이".
 
 [사용자 정보]
 성별: {gender} / 키: {height_cm} / 몸무게: {weight} / 선호 스타일: {style_prefs} / 상황: {occasion_label}
