@@ -86,9 +86,11 @@ def test_skin_tone_optional():
     _check(_broken(lambda d: d["analysis"].pop("skin_tone")))
 
 
-def test_prompt_allows_headless_photo():
+def test_prompt_allows_partial_photo():
     p = gc.build_prompt("male", "work")
-    assert "어깨부터 발목까지" in p and "머리·얼굴과 발은 없어도 된다" in p
+    assert "머리·얼굴, 어깨 일부, 발은 잘려도 된다" in p
+    assert "애매하면 valid=true" in p
+    assert "앉아 있거나 무릎 위에서 잘려" in p
 
 
 def test_current_style_optional():
@@ -202,3 +204,43 @@ def test_fallback_same_as_primary_is_ignored(monkeypatch):
     monkeypatch.setenv("GEMINI_MODEL", "primary")
     monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "primary")
     assert gc.fallback_model() is None
+
+
+# ---------- 토큰 사용량 로그 ----------
+
+def test_usage_summary_formats_counts():
+    from google.genai import types
+    res = types.GenerateContentResponse(usage_metadata=types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=3400, candidates_token_count=1500, thoughts_token_count=600, total_token_count=5500,
+        prompt_tokens_details=[types.ModalityTokenCount(modality="TEXT", token_count=2300),
+                               types.ModalityTokenCount(modality="IMAGE", token_count=1100)]))
+    assert gc.usage_summary(res) == "in=3400(text=2300,image=1100) out=1500 think=600 total=5500"
+
+
+def test_usage_summary_handles_missing():
+    from google.genai import types
+    assert gc.usage_summary(_Res(GOOD)) is None  # usage_metadata 없음
+    res = types.GenerateContentResponse(usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=10))
+    assert gc.usage_summary(res) == "in=10 out=0 think=0 total=0"
+
+
+def test_usage_logged_even_when_response_invalid(monkeypatch, caplog):
+    from google.genai import types
+
+    class _ResWithUsage(_Res):
+        usage_metadata = types.GenerateContentResponseUsageMetadata(prompt_token_count=7, total_token_count=9)
+
+    class _Client(_FakeClient):
+        async def generate_content(self, **kwargs):
+            self.calls += 1
+            return _ResWithUsage(self.script.pop(0))
+
+    monkeypatch.setenv("GEMINI_TIMEOUT_SEC", "25")
+    fake = _Client([BAD, GOOD])
+    monkeypatch.setattr(gc, "_client", lambda: fake)
+    with caplog.at_level("INFO", logger=gc.log.name):
+        asyncio.run(gc.request_coordi(body=b"x", body_mime="image/png", face=None, face_mime=None, gender="male",
+                                      occasion="work", height_cm=None, style_prefs=[], request_id="r1"))
+    lines = [r.getMessage() for r in caplog.records if "tokens" in r.getMessage()]
+    assert len(lines) == 2  # 실패한 1회차도 기록
+    assert all(l.startswith("req=r1 ") and "in=7" in l for l in lines)

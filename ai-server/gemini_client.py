@@ -130,8 +130,30 @@ _CONFIG = types.GenerateContentConfig(
 )
 
 
-async def _call_once(model: str, contents: list, occasion: str, style_prefs: list[str]) -> CoordiResponse:
+def usage_summary(res) -> str | None:
+    """Gemini 응답의 토큰 사용량을 로그용 한 줄로 만든다. 숫자만 담고 내용은 담지 않는다.
+    in=입력 전체(text/image 내역), out=응답 본문, think=생각 토큰(출력 요금), total=합계"""
+    u = getattr(res, "usage_metadata", None)
+    if u is None:
+        return None
+    n = lambda v: v or 0  # noqa: E731
+    parts = [f"in={n(u.prompt_token_count)}"]
+    details = [f"{str(getattr(d.modality, 'value', d.modality)).lower()}={n(d.token_count)}"
+               for d in (u.prompt_tokens_details or [])]
+    if details:
+        parts[0] += f"({','.join(details)})"
+    parts += [f"out={n(u.candidates_token_count)}", f"think={n(u.thoughts_token_count)}",
+              f"total={n(u.total_token_count)}"]
+    return " ".join(parts)
+
+
+async def _call_once(model: str, contents: list, occasion: str, style_prefs: list[str],
+                     request_id: str = "-") -> CoordiResponse:
     res = await _client().aio.models.generate_content(model=model, contents=contents, config=_CONFIG)
+    # 형식이 틀려 재시도하는 회차도 요금이 나가므로 검증 전에 기록한다
+    usage = usage_summary(res)
+    if usage:
+        log.info("req=%s model=%s tokens %s", request_id, model, usage)
     if not res.text:
         # 안전 필터 차단 등으로 본문이 없음
         raise ValueError(f"빈 응답 (finish_reason={_finish_reason(res)})")
@@ -173,7 +195,7 @@ async def request_coordi(
         remaining = deadline - time.monotonic()
         limit = min(remaining, FIRST_ATTEMPT_CAP_SEC) if attempt == 1 and fallback else remaining
         try:
-            result = await asyncio.wait_for(_call_once(model, contents, occasion, style_prefs), timeout=limit)
+            result = await asyncio.wait_for(_call_once(model, contents, occasion, style_prefs, request_id), timeout=limit)
             log.info("req=%s attempt=%d model=%s ok", request_id, attempt, model)
             return result
         except asyncio.TimeoutError:
