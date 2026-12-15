@@ -26,7 +26,8 @@ OK = {
     "analysis": {
         "body_type": "a", "body_type_desc": "d", "proportions": {"shoulder": "a", "waist": "b", "leg": "c"},
         "face_shape": None, "skin_tone": {"brightness": "밝음", "undertone": "쿨"},
-        "recommended_fits": ["a"], "recommended_colors": ["b"], "strengths": [],
+        "recommended_fits": ["a"], "recommended_colors": ["b"], "strengths": [], "capsule_item": {"category": "top", "name": "화이트 옥스포드 셔츠", "color": "화이트",
+                         "price_min": 29000, "price_max": 59000, "reason": "어디에나 어울린다"},
     },
     "outfits": [_outfit("work", "amekaji", "keep"), _outfit("date", "minimal", "extend"), _outfit("weekend", "dandy", "try")],
 }
@@ -244,3 +245,52 @@ def test_usage_logged_even_when_response_invalid(monkeypatch, caplog):
     lines = [r.getMessage() for r in caplog.records if "tokens" in r.getMessage()]
     assert len(lines) == 2  # 실패한 1회차도 기록
     assert all(l.startswith("req=r1 ") and "in=7" in l for l in lines)
+
+
+# ---------- 체형 고민 · 체감 기온 · 하객룩 · 캡슐 아이템 ----------
+
+def _check_ext(data, body_concern=None, feels_like_c=None, occasion="work"):
+    res = CoordiResponse.model_validate(data)
+    check_against_request(res, occasion, None, body_concern, feels_like_c)
+    return res
+
+
+def test_prompt_includes_concern_and_temperature():
+    p = gc.build_prompt("male", "wedding", 175, [], body_concern="shoulder", feels_like_c=-3)
+    assert "어깨선이 더 넓어 보이고 싶음" in p and "체감 기온: -3도" in p and "하객룩" in p
+    p = gc.build_prompt("male", "work")
+    assert "체형 고민: 없음" in p and "체감 기온: 미입력" in p
+
+
+def test_capsule_item_required():
+    with pytest.raises(ValueError):
+        _check_ext(_broken(lambda d: d["analysis"].pop("capsule_item")))
+
+
+def test_concern_advice_required_only_when_concern_sent():
+    with pytest.raises(ValueError):
+        _check_ext(OK, body_concern="belly")
+    res = _check_ext(_broken(lambda d: d["analysis"].update(concern_advice="허리선을 높여 정리했어요.")), body_concern="belly")
+    assert res.analysis.concern_advice
+    # 고민을 보내지 않았는데 채워 왔으면 비운다
+    res = _check_ext(_broken(lambda d: d["analysis"].update(concern_advice="x")))
+    assert res.analysis.concern_advice is None
+
+
+def test_weather_tip_required_only_when_temperature_sent():
+    with pytest.raises(ValueError):
+        _check_ext(OK, feels_like_c=5)
+    res = _check_ext(_broken(lambda d: d["analysis"].update(weather_tip="코트 안에 니트를 겹쳐 입으세요.")), feels_like_c=0)
+    assert res.analysis.weather_tip
+    res = _check_ext(_broken(lambda d: d["analysis"].update(weather_tip="x")))
+    assert res.analysis.weather_tip is None
+
+
+def test_wedding_occasion_valid():
+    data = _broken(lambda d: (d["outfits"][0].update(occasion="wedding")))
+    _check_ext(data, occasion="wedding")
+
+
+def test_capsule_item_price_rules():
+    with pytest.raises((ValidationError, ValueError)):
+        _check_ext(_broken(lambda d: d["analysis"]["capsule_item"].update(price_min=90000)))

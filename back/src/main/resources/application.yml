@@ -11,6 +11,9 @@ spring:
     url: ${DB_URL}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
+    hikari:
+      # Supabase Session pooler는 프로젝트당 15개까지만 받는다. 기본값 10이면 서버 2개(IntelliJ + Docker)를 함께 못 켠다.
+      maximum-pool-size: 5
   jpa:
     hibernate:
       ddl-auto: validate
@@ -31,6 +34,8 @@ ai:
   base-url: ${AI_SERVER_URL:http://localhost:8000}
   internal-key: ${INTERNAL_API_KEY}
   timeout-sec: 30
+  # 코디 이미지·가상 피팅 (Gemini 이미지 모델, 보통 10~20초)
+  image-timeout-sec: 60
 
 springdoc:
   swagger-ui:

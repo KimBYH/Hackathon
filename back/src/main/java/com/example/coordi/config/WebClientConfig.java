@@ -20,7 +20,8 @@ public class WebClientConfig {
     public WebClient aiWebClient(AiProperties props) {
         HttpClient httpClient = HttpClient.create()
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, CONNECT_TIMEOUT_MS)
-                .responseTimeout(Duration.ofSeconds(props.timeoutSec()));
+                // 호출마다 AiClient가 더 짧은 상한을 건다. 여기는 가장 긴 호출(이미지 생성) 기준.
+                .responseTimeout(Duration.ofSeconds(Math.max(props.timeoutSec(), props.imageTimeoutSec())));
 
         return WebClient.builder()
                 .baseUrl(props.baseUrl())

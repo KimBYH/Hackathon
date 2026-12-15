@@ -35,7 +35,8 @@ VALID = CoordiResponse.model_validate({
         "body_type": "역삼각형", "body_type_desc": "d",
         "proportions": {"shoulder": "넓음", "waist": "보통", "leg": "긴 편"},
         "face_shape": None, "skin_tone": {"brightness": "밝음", "undertone": "쿨"},
-        "recommended_fits": ["a"], "recommended_colors": ["b"], "strengths": [],
+        "recommended_fits": ["a"], "recommended_colors": ["b"], "strengths": [], "capsule_item": {"category": "top", "name": "화이트 옥스포드 셔츠", "color": "화이트",
+                         "price_min": 29000, "price_max": 59000, "reason": "어디에나 어울린다"},
     },
     "outfits": [_outfit("work", "amekaji", "keep"), _outfit("date", "minimal", "extend"), _outfit("weekend", "dandy", "try")],
 })
@@ -142,6 +143,10 @@ def test_timeout_504(client, fake):
     {"gender": "male", "occasion": "work", "style_prefs": "minimal,goth"},
     {"gender": "male", "occasion": "work", "style_prefs": "minimal,casual,street,classic"},
     {"gender": "male", "occasion": "work", "style_prefs": "minimal,minimal"},
+    {"gender": "male", "occasion": "work", "body_concern": "none"},
+    {"gender": "male", "occasion": "work", "body_concern": "face"},
+    {"gender": "male", "occasion": "work", "feels_like_c": "-31"},
+    {"gender": "male", "occasion": "work", "feels_like_c": "46"},
 ])
 def test_invalid_fields_422(client, fake, data):
     assert post(client, data=data).status_code == 422
@@ -165,3 +170,18 @@ def test_log_has_no_photo_or_response(client, fake, caplog):
     assert len(lines) == 1
     assert "result=OK" in lines[0] and "elapsed_ms=" in lines[0]
     assert "역삼각형" not in lines[0] and "화이트" not in lines[0]
+
+
+def test_new_fields_wedding_concern_temperature(client, fake):
+    files = {"body_image": ("b.jpg", JPEG, "image/jpeg")}
+    data = {"gender": "male", "occasion": "wedding", "body_concern": "shoulder", "feels_like_c": "-3"}
+    assert post(client, files=files, data=data).status_code == 200
+    call = fake["calls"][0]
+    assert call["occasion"] == "wedding" and call["body_concern"] == "shoulder" and call["feels_like_c"] == -3
+
+
+def test_new_fields_optional(client, fake):
+    files = {"body_image": ("b.jpg", JPEG, "image/jpeg")}
+    assert post(client, files=files, data={"gender": "male", "occasion": "work"}).status_code == 200
+    call = fake["calls"][0]
+    assert call["body_concern"] is None and call["feels_like_c"] is None

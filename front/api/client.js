@@ -180,13 +180,24 @@ async function appendImage(form, field, uri) {
  * @returns {Promise<{analysisId, createdAt, bodyImageUrl, occasion, analysis, outfits}>}
  * 실패 시 ApiError: INVALID_PHOTO(422, message가 사용자용 문구), AI_TIMEOUT, AI_PARSE_FAILED, AI_UNAVAILABLE, NETWORK …
  */
-export async function requestAnalysis({ imageUri, faceImageUri, gender, heightCm, occasion, stylePrefs = [] }) {
+export async function requestAnalysis({
+  imageUri,
+  faceImageUri,
+  gender,
+  heightCm,
+  occasion,
+  stylePrefs = [],
+  bodyConcern,
+  feelsLikeC,
+}) {
   const token = await syncUser({ gender, heightCm });
   const form = new FormData();
   await appendImage(form, 'bodyImage', imageUri);
   if (faceImageUri) await appendImage(form, 'faceImage', faceImageUri);
   form.append('occasion', occasion);
   if (stylePrefs.length) form.append('stylePrefs', stylePrefs.join(','));
+  if (bodyConcern && bodyConcern !== 'none') form.append('bodyConcern', bodyConcern);
+  if (typeof feelsLikeC === 'number' && Number.isFinite(feelsLikeC)) form.append('feelsLikeC', String(feelsLikeC));
 
   return request('/api/analyses', {
     method: 'POST',
@@ -194,6 +205,59 @@ export async function requestAnalysis({ imageUri, faceImageUri, gender, heightCm
     body: form,
     timeoutMs: ANALYSIS_TIMEOUT_MS,
   });
+}
+
+/**
+ * 3단계: POST /api/analyses/avatar — 사진 없이 '가상의 나'(체형·피부 톤)로 분석.
+ * 성별·키는 syncUser로 서버 프로필에 먼저 맞춘다(서버는 프로필 값을 쓴다).
+ * @param build slim|standard|athletic|curve, skin pale|natural|sand|bronze
+ * @returns 사진 분석과 같은 모양 (source='avatar', bodyImageUrl=null)
+ */
+export async function requestAvatarAnalysis({
+  gender,
+  heightCm,
+  build,
+  skin,
+  occasion,
+  stylePrefs = [],
+  bodyConcern,
+  feelsLikeC,
+}) {
+  const token = await syncUser({ gender, heightCm });
+  const body = { build, skin, occasion, stylePrefs };
+  if (bodyConcern && bodyConcern !== 'none') body.bodyConcern = bodyConcern;
+  if (typeof feelsLikeC === 'number' && Number.isFinite(feelsLikeC)) body.feelsLikeC = feelsLikeC;
+  return request('/api/analyses/avatar', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    timeoutMs: ANALYSIS_TIMEOUT_MS,
+  });
+}
+
+// ---------- 4·5단계: 코디 이미지 · 가상 피팅 ----------
+// 이미지 생성은 10~20초 걸린다. 서버 상한(60초)보다 조금 길게 기다린다.
+const IMAGE_TIMEOUT_MS = 70_000;
+
+async function generateImage(analysisId, index, kind, regenerate) {
+  const headers = await authHeader();
+  if (!headers) throw new ApiError(401, 'UNAUTHORIZED', '처음부터 다시 시작해 주세요.');
+  const query = regenerate ? '?regenerate=true' : '';
+  return request(`/api/analyses/${analysisId}/outfits/${index}/${kind}${query}`, {
+    method: 'POST',
+    headers,
+    timeoutMs: IMAGE_TIMEOUT_MS,
+  });
+}
+
+/** POST /api/analyses/{id}/outfits/{index}/image → {imageUrl(2분 만료), generated} 옷만 놓은 코디 이미지 */
+export function generateOutfitImage(analysisId, index, { regenerate = false } = {}) {
+  return generateImage(analysisId, index, 'image', regenerate);
+}
+
+/** POST /api/analyses/{id}/outfits/{index}/fitting → {imageUrl(2분 만료), generated} 내 사진에 코디를 입힌 이미지 */
+export function generateFitting(analysisId, index, { regenerate = false } = {}) {
+  return generateImage(analysisId, index, 'fitting', regenerate);
 }
 
 // ---------- 기록 ----------

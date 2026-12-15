@@ -46,6 +46,33 @@ class AnalysisInputValidatorTest {
         assertThat(v.occasion(" work ")).isEqualTo("work");
         assertBadRequest(() -> v.occasion("party"));
         assertBadRequest(() -> v.occasion(null));
+        assertThat(v.occasion("wedding")).isEqualTo("wedding");
+    }
+
+    @Test
+    void bodyConcern() {
+        assertThat(v.bodyConcern(null)).isNull();
+        assertThat(v.bodyConcern(" ")).isNull();
+        assertThat(v.bodyConcern("none")).isNull();
+        assertThat(v.bodyConcern(" shoulder ")).isEqualTo("shoulder");
+        for (String c : List.of("legs", "belly", "skinny", "height")) {
+            assertThat(v.bodyConcern(c)).isEqualTo(c);
+        }
+        assertBadRequest(() -> v.bodyConcern("face"));
+    }
+
+    @Test
+    void feelsLikeC() {
+        assertThat(v.feelsLikeC(null)).isNull();
+        assertThat(v.feelsLikeC("")).isNull();
+        assertThat(v.feelsLikeC("5.9")).isEqualTo(6);
+        assertThat(v.feelsLikeC("-2.4")).isEqualTo(-2);
+        assertThat(v.feelsLikeC("-30")).isEqualTo(-30);
+        assertThat(v.feelsLikeC("45")).isEqualTo(45);
+        assertBadRequest(() -> v.feelsLikeC("-31"));
+        assertBadRequest(() -> v.feelsLikeC("46"));
+        assertBadRequest(() -> v.feelsLikeC("hot"));
+        assertBadRequest(() -> v.feelsLikeC("NaN"));
     }
 
     @Test

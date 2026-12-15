@@ -10,7 +10,9 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
 Gender = Literal["male", "female", "unspecified"]
-Occasion = Literal["work", "date", "weekend", "daily"]
+Occasion = Literal["work", "date", "weekend", "daily", "wedding"]
+# 사용자가 고른 체형 고민(앱 "보완하고 싶은 체형 고민"). 없으면 보내지 않는다.
+BodyConcern = Literal["legs", "shoulder", "belly", "skinny", "height"]
 # 사용자 선택과 AI 응답이 같은 목록을 쓴다. 한국어 이름은 gemini_client.STYLE_LABELS.
 StylePref = Literal[
     "minimal", "casual", "street", "hiphop", "amekaji", "preppy",
@@ -23,6 +25,8 @@ AUTO_ROLES: tuple[str, ...] = ("keep", "extend", "try")
 GENDERS: tuple[str, ...] = Gender.__args__
 OCCASIONS: tuple[str, ...] = Occasion.__args__
 STYLE_PREFS: tuple[str, ...] = StylePref.__args__
+BODY_CONCERNS: tuple[str, ...] = BodyConcern.__args__
+FEELS_LIKE_RANGE = (-30, 45)
 MAX_STYLE_PREFS = 3
 
 DEFAULT_INVALID_REASON = "어깨부터 발목까지 보이게 다시 찍어 주세요"
@@ -51,6 +55,12 @@ class Analysis(BaseModel):
     recommended_fits: list[str] = Field(min_length=1, max_length=5)
     recommended_colors: list[str] = Field(min_length=1, max_length=6)
     strengths: list[str] = Field(max_length=3)
+    # 체형 고민을 골랐을 때 코디에 어떻게 반영했는지. 고민이 없으면 null.
+    concern_advice: Optional[str] = None
+    # 체감 기온을 보냈을 때 그 기온에 맞는 레이어링 요령. 기온이 없으면 null.
+    weather_tip: Optional[str] = None
+    # 옷장에 하나 더하면 코디 폭이 넓어지는 아이템 (앱 "캡슐 아이템")
+    capsule_item: Optional["CapsuleItem"] = None
 
 
 # 예상 가격대(원). 특정 상품 가격이 아니라 국내 온라인 쇼핑몰의 일반적인 시세 범위다.
@@ -69,6 +79,13 @@ class Item(BaseModel):
         if self.price_min > self.price_max:
             raise ValueError("price_min이 price_max보다 크다")
         return self
+
+
+class CapsuleItem(Item):
+    reason: str
+
+
+Analysis.model_rebuild()
 
 
 class Outfit(BaseModel):
@@ -103,11 +120,28 @@ class CoordiResponse(BaseModel):
         return self
 
 
-def check_against_request(res: CoordiResponse, occasion: str, style_prefs: list[str] | None = None) -> None:
+def check_against_request(
+    res: CoordiResponse,
+    occasion: str,
+    style_prefs: list[str] | None = None,
+    body_concern: str | None = None,
+    feels_like_c: int | None = None,
+) -> None:
     """요청 값에 따라 달라지는 규칙. 어기면 ValueError → 재시도 대상."""
     if not res.valid:
         return
-    assert res.outfits is not None
+    assert res.outfits is not None and res.analysis is not None
+    a = res.analysis
+    if a.capsule_item is None:
+        raise ValueError("capsule_item이 없다")
+    if body_concern and not (a.concern_advice and a.concern_advice.strip()):
+        raise ValueError("체형 고민을 보냈는데 concern_advice가 없다")
+    if not body_concern:
+        a.concern_advice = None
+    if feels_like_c is not None and not (a.weather_tip and a.weather_tip.strip()):
+        raise ValueError("체감 기온을 보냈는데 weather_tip이 없다")
+    if feels_like_c is None:
+        a.weather_tip = None
     if res.outfits[0].occasion != occasion:
         raise ValueError(
             f"첫 세트 occasion이 요청 값과 다르다: {res.outfits[0].occasion} != {occasion}"
@@ -127,3 +161,46 @@ def check_against_request(res: CoordiResponse, occasion: str, style_prefs: list[
         roles = tuple(o.role for o in res.outfits)
         if roles != AUTO_ROLES:
             raise ValueError(f"role 순서가 keep, extend, try가 아니다: {roles}")
+
+
+# ---------- 3단계: 아바타(사진 없이) 분석 ----------
+
+# 앱 '가상의 나' 체형·피부 톤 선택지 (front/constants/mockData.js AVATAR_CONFIG)
+AvatarBuild = Literal["slim", "standard", "athletic", "curve"]
+AvatarSkin = Literal["pale", "natural", "sand", "bronze"]
+
+
+class AvatarCoordiRequest(BaseModel):
+    gender: Gender
+    height_cm: int = Field(ge=100, le=250)
+    build: AvatarBuild
+    skin: AvatarSkin
+    occasion: Occasion
+    style_prefs: list[StylePref] = Field(default_factory=list, max_length=MAX_STYLE_PREFS)
+    body_concern: Optional[BodyConcern] = None
+    feels_like_c: Optional[int] = Field(default=None, ge=FEELS_LIKE_RANGE[0], le=FEELS_LIKE_RANGE[1])
+
+    @model_validator(mode="after")
+    def _unique_prefs(self) -> "AvatarCoordiRequest":
+        if len(set(self.style_prefs)) != len(self.style_prefs):
+            raise ValueError("style_prefs: 중복된 값")
+        return self
+
+
+# ---------- 4·5단계: 코디 이미지 · 가상 피팅 ----------
+# Spring이 DB에 저장된 outfits[i]를 그대로 넘긴다. 이미지에 필요한 필드만 읽고 나머지는 무시한다.
+
+class ImageItem(BaseModel):
+    category: str = Field(max_length=20)
+    name: str = Field(min_length=1, max_length=60)
+    color: Optional[str] = Field(default=None, max_length=30)
+
+
+class ImageOutfit(BaseModel):
+    title: str = Field(default="", max_length=80)
+    items: list[ImageItem] = Field(min_length=1, max_length=6)
+
+
+class OutfitImageRequest(BaseModel):
+    gender: Gender
+    outfit: ImageOutfit

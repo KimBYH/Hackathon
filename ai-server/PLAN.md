@@ -188,3 +188,25 @@ Spring 쪽은 연동 코드가 완성돼 있고, 실제 FastAPI 연동 테스트
 - [x] 규칙 2 추가: 어깨가 안 보이면 어깨 너비를 추측하지 않음
 - [x] 실측 3회씩: 노란 트레이닝 3/3 코디 3세트(10.8~14.6초), 카멜 자켓(앉음) 3/3 부적합("서서 … 찍어 주세요")
 - [x] 실측 토큰: 정상 분석 약 3,640~3,740 (입력 2,204 = 글자 1,140 + 사진 1,064, 출력 1,430~1,540, 생각 0) / 부적합 약 2,300~2,500
+
+## E. 입력·응답 확장 / 아바타 / 이미지 (2026-12-15)
+
+### 체형 고민 · 체감 기온 · 하객룩 · 캡슐 아이템
+- [x] 입력 `body_concern`(legs/shoulder/belly/skinny/height), `feels_like_c`(-30~45), occasion `wedding`
+- [x] 응답 `analysis.concern_advice`, `analysis.weather_tip`, `analysis.capsule_item`(필수) + 프롬프트 규칙 12~14
+- [x] 보낸 입력에 맞는 필드가 없으면 재시도, 보내지 않았는데 채워 오면 비움 (`check_against_request`)
+
+### 3단계: 아바타 분석 `POST /ai/coordi/avatar` (JSON)
+- [x] 입력: gender, height_cm, build(slim/standard/athletic/curve), skin(pale/natural/sand/bronze), occasion, style_prefs[], body_concern, feels_like_c
+- [x] 프롬프트: `prompts/coordi_avatar_head.txt`(규칙 1~2 대체) + coordi_v1.txt의 규칙 3부터 그대로
+- [x] 이미지 없이 글만 보냄. valid=false가 오면 재시도. face_shape·current_style은 null, skin_tone은 고른 값으로 덮어씀
+- [x] 실측: 23.8초 (하객룩 3세트 정상)
+
+### 4·5단계: 이미지 `POST /ai/outfit-image` (JSON), `POST /ai/fitting` (multipart)
+- [x] 모델 `GEMINI_IMAGE_MODEL`(기본 gemini-3.1-flash-image), 시간 `GEMINI_IMAGE_TIMEOUT_SEC`(기본 50), 재시도 없음(비용)
+- [x] 성공: `image/jpeg` 바이트 (Pillow로 긴 변 1280px·JPEG 다시 저장, 메타데이터 제거, 2MB 이하)
+- [x] 실패: 이미지 없음(안전 필터 등)·Gemini 오류 → 502 `IMAGE_FAILED`, 시간 초과 → 504 `AI_TIMEOUT`
+- [x] 코디 이미지: 사람·마네킹 없는 플랫레이, 목록 외 아이템·글자·로고 금지, 3:4
+- [x] 가상 피팅: 전신 사진 + 코디 → 얼굴·체형·자세·배경 유지하고 옷만 교체, 원본 비율
+- [x] 실측: 코디 이미지 8.7초(88KB), 가상 피팅 9.0초(111KB). 이미지 출력 약 1,500토큰 ≈ 장당 0.09달러
+- [x] 테스트 24개 추가 → 96개 통과

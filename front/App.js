@@ -29,10 +29,19 @@ import {
   AVATAR_CONFIG,
 } from './constants/mockData';
 import { SHOPS, shopQuery } from './constants/shops';
-import { requestAnalysis, listAnalyses, getAnalysis, deleteAnalysis } from './api/client';
+import {
+  requestAnalysis,
+  requestAvatarAnalysis,
+  generateOutfitImage,
+  generateFitting,
+  listAnalyses,
+  getAnalysis,
+  deleteAnalysis,
+} from './api/client';
 import {
   toBodyType,
   buildAnalysisRequest,
+  buildAvatarInput,
   capsuleKey,
   styleSummary,
   occasionLabel,
@@ -176,6 +185,8 @@ export default function App() {
   // 서버 분석 결과(있으면 mock 대신 사용)와 서버 응답 대기 여부
   const [apiBodyType, setApiBodyType] = useState(null);
   const apiPendingRef = useRef(false);
+  // 코디 이미지·가상 피팅 생성 중인 항목 ('outfit-0', 'fitting-2' …) 또는 null. 한 번에 하나만 만든다(장당 10~20초, 비용 발생)
+  const [imageBusy, setImageBusy] = useState(null);
   // 분석 기록 (서버 GET /api/analyses). resultSource: 결과 화면을 분석 직후에 연 것인지 기록에서 연 것인지
   const [historyItems, setHistoryItems] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -211,6 +222,7 @@ export default function App() {
           icon: parsed.icon,
           city: '서울특별시',
           isLoading: false,
+          isLive: true, // 실제로 받아온 기온일 때만 AI에 보낸다
         });
       }
     } catch (err) {
@@ -271,10 +283,14 @@ export default function App() {
     BODY_COVER_OPTIONS.find((b) => b.id === bodyCoverId) || BODY_COVER_OPTIONS[0];
 
   // 부족한 캡슐 아이템 제휴 쇼핑 추천
-  const missingCapsuleItem =
-    MISSING_CAPSULE_ITEMS[capsuleKey(selectedOccasion, selectedStyles)] ||
-    MISSING_CAPSULE_ITEMS['선호 스타일 없음'] ||
-    MISSING_CAPSULE_ITEMS['캐주얼'];
+  // 캡슐 아이템: 실제 분석 결과면 AI가 고른 아이템, 예시(mock) 결과면 기존 예시. 실제 결과인데 없으면 카드를 숨긴다.
+  const missingCapsuleItem = apiBodyType
+    ? apiBodyType.capsule
+      ? { ...apiBodyType.capsule, fromApi: true }
+      : null
+    : MISSING_CAPSULE_ITEMS[capsuleKey(selectedOccasion, selectedStyles)] ||
+      MISSING_CAPSULE_ITEMS['선호 스타일 없음'] ||
+      MISSING_CAPSULE_ITEMS['캐주얼'];
 
   // 현재 성별 데이터 추출
   const genderBodyTypes = BODY_TYPES_BY_GENDER[selectedGender] || BODY_TYPES_BY_GENDER.FEMALE;
@@ -408,7 +424,7 @@ export default function App() {
   };
 
   // 가상의 나(아바타) 기반 분석 시작
-  const startAvatarAnalysis = () => {
+  const startAvatarAnalysis = async () => {
     // 아바타 체형 빌드에 따라 체형 ID 자동 매핑
     if (avatarBuildId === 'SLIM') {
       setBodyTypeId('WAVE');
@@ -420,8 +436,69 @@ export default function App() {
       setBodyTypeId(selectedGender === 'FEMALE' ? 'WAVE' : 'STRAIGHT');
     }
     setInputMode('avatar');
-    setApiBodyType(null); // 아바타 모드는 서버 미연동(mock)
+    setResultSource('analysis');
+
+    // 3단계: 서버가 지원하는 상황이면 사진 없이 '가상의 나'로 실제 분석한다. 아니면 기존 예시(mock) 결과.
+    const apiRequest = buildAnalysisRequest(selectedOccasion, selectedStyles);
+    const avatarInput = buildAvatarInput(avatarBuildId, avatarSkinId);
+    if (!apiRequest || !avatarInput) {
+      setApiBodyType(null);
+      setStep('analyzing');
+      return;
+    }
+
+    apiPendingRef.current = true;
+    setApiBodyType(null);
     setStep('analyzing');
+    const startedAt = Date.now();
+    try {
+      const res = await requestAvatarAnalysis({
+        gender: GENDER_TO_API[selectedGender] || 'unspecified',
+        heightCm: avatarHeight,
+        ...avatarInput,
+        occasion: apiRequest.occasion,
+        stylePrefs: apiRequest.stylePrefs,
+        bodyConcern: bodyCoverId,
+        feelsLikeC: weatherData.isLive ? effectiveTemp : undefined,
+      });
+      await new Promise((r) => setTimeout(r, Math.max(0, 3000 - (Date.now() - startedAt))));
+      setApiBodyType(toBodyType(res));
+      setSelectedLookIndex(0);
+      setStep('result');
+    } catch (err) {
+      if (__DEV__) console.warn('[아바타 분석 실패]', err?.status, err?.code, err?.message);
+      notify('분석에 실패했어요', err?.message || '잠시 후 다시 시도해 주세요.');
+      setStep('upload');
+    } finally {
+      apiPendingRef.current = false;
+    }
+  };
+
+  // ==========================================
+  // 4·5단계: 코디 이미지 · 가상 피팅 (실제 분석 결과에서만)
+  // ==========================================
+  const makeImage = async (kind, index, regenerate = false) => {
+    const analysisId = apiBodyType?.analysisId;
+    if (!analysisId || imageBusy) return;
+    setImageBusy(`${kind}-${index}`);
+    try {
+      const res =
+        kind === 'fitting'
+          ? await generateFitting(analysisId, index, { regenerate })
+          : await generateOutfitImage(analysisId, index, { regenerate });
+      const field = kind === 'fitting' ? 'fittingImageUrl' : 'imageUrl';
+      // 기다리는 동안 다른 기록으로 바뀌었으면 반영하지 않는다
+      setApiBodyType((prev) =>
+        prev && prev.analysisId === analysisId
+          ? { ...prev, outfits: prev.outfits.map((o, i) => (i === index ? { ...o, [field]: res.imageUrl } : o)) }
+          : prev
+      );
+    } catch (err) {
+      if (__DEV__) console.warn('[이미지 생성 실패]', kind, err?.status, err?.code, err?.message);
+      notify(kind === 'fitting' ? '입혀 보지 못했어요' : '코디 이미지를 만들지 못했어요', err?.message);
+    } finally {
+      setImageBusy(null);
+    }
   };
 
   // AI 분석 시작 (사진 모드)
@@ -459,6 +536,8 @@ export default function App() {
         imageUri: selectedImage,
         faceImageUri: faceImage,
         heightCm,
+        bodyConcern: bodyCoverId,
+        feelsLikeC: weatherData.isLive ? effectiveTemp : undefined,
         gender: GENDER_TO_API[selectedGender] || 'unspecified',
         occasion: apiRequest.occasion,
         stylePrefs: apiRequest.stylePrefs,
@@ -511,8 +590,17 @@ export default function App() {
     try {
       const res = await getAnalysis(analysisId);
       setApiBodyType(toBodyType(res));
+      // 그 분석 때 고른 체형 고민을 결과 카드에 그대로 보여 준다 (옛 기록은 null → 고민 없음)
+      setBodyCoverId(res.bodyConcern || 'none');
       setSelectedImage(res.bodyImageUrl);
-      setInputMode('photo');
+      if (res.source === 'avatar') {
+        // 그때 고른 '가상의 나'를 되살린다 (서버 값 slim → 앱 id SLIM, 피부 톤 id는 같다)
+        if (res.avatar?.build) setAvatarBuildId(res.avatar.build.toUpperCase());
+        if (res.avatar?.skin) setAvatarSkinId(res.avatar.skin);
+        setInputMode('avatar');
+      } else {
+        setInputMode('photo');
+      }
       setSelectedLookIndex(0);
       setResultSource('history');
       setStep('result');
@@ -622,7 +710,7 @@ export default function App() {
   const shareReport = async () => {
     try {
       const modeText = inputMode === 'avatar' ? `[가상의 나 ${avatarHeight}cm · ${currentBuild.label}]` : '[실물 사진 분석]';
-      const shareMessage = `[Fit AI 체형 리포트 & 가상 피팅 룩북]\n\n👤 분석 대상: ${modeText}\n🎯 진단 결과: ${currentBodyType.typeName}\n📐 상하체 비율: ${currentBodyType.metrics.upperLowerRatio || currentBodyType.metrics.balanceComment}\n🎨 퍼스널 컬러: ${selectedPersonalColor.name}\n✨ 보완 체형: ${selectedBodyCover.label}\n🌡️ 실시간 기온: ${weatherData.temp}°C (체질 보정 ${effectiveTemp}°C)\n👔 추천 코디: ${currentBodyType.outfits[selectedLookIndex]?.title}\n\n💡 레이어링 공식: ${layeringGuide.formula}\n🛍️ 부족한 캡슐 아이템: ${missingCapsuleItem.itemTitle}`;
+      const shareMessage = `[Fit AI 체형 리포트 & 가상 피팅 룩북]\n\n👤 분석 대상: ${modeText}\n🎯 진단 결과: ${currentBodyType.typeName}\n📐 상하체 비율: ${currentBodyType.metrics.upperLowerRatio || currentBodyType.metrics.balanceComment}\n🎨 퍼스널 컬러: ${selectedPersonalColor.name}\n✨ 보완 체형: ${selectedBodyCover.label}\n🌡️ 실시간 기온: ${weatherData.temp}°C (체질 보정 ${effectiveTemp}°C)\n👔 추천 코디: ${currentBodyType.outfits[selectedLookIndex]?.title}\n\n💡 레이어링 공식: ${layeringGuide.formula}\n🛍️ 부족한 캡슐 아이템: ${missingCapsuleItem?.itemTitle || '-'}`;
       await Share.share({
         message: shareMessage,
       });
@@ -1828,7 +1916,11 @@ export default function App() {
               <Text style={styles.personalItemHighlight}>
                 추천 핏: {selectedBodyCover.fitRecommendation}
               </Text>
-              <Text style={styles.personalItemSub}>{selectedBodyCover.desc}</Text>
+              <Text style={styles.personalItemSub}>
+                {currentBodyType.fromApi && currentBodyType.concernAdvice
+                  ? `AI: ${currentBodyType.concernAdvice}`
+                  : selectedBodyCover.desc}
+              </Text>
             </View>
           </View>
         </View>
@@ -1849,7 +1941,9 @@ export default function App() {
             <Text style={styles.formulaLabel}>👔 오늘 추천 레이어링 공식:</Text>
             <Text style={styles.formulaText}>{layeringGuide.formula}</Text>
           </View>
-          <Text style={styles.weatherGuideTip}>💡 {layeringGuide.tip}</Text>
+          <Text style={styles.weatherGuideTip}>
+            💡 {currentBodyType.fromApi && currentBodyType.weatherTip ? `AI: ${currentBodyType.weatherTip}` : layeringGuide.tip}
+          </Text>
         </View>
 
         {/* 8. Curated Lookbook TOP 3 룩북 */}
@@ -1886,8 +1980,58 @@ export default function App() {
               <Image
                 source={{ uri: curOutfit.imageUrl }}
                 style={styles.outfitImage}
-                resizeMode="cover"
+                resizeMode={currentBodyType.fromApi ? 'contain' : 'cover'}
               />
+            ) : null}
+            {curOutfit.fittingImageUrl ? (
+              <View>
+                <Image source={{ uri: curOutfit.fittingImageUrl }} style={styles.fittingResultImage} resizeMode="contain" />
+                <Text style={styles.fittingResultLabel}>👗 내 사진에 입혀 본 모습 (AI 생성 이미지)</Text>
+              </View>
+            ) : null}
+            {/* 4·5단계: 실제 분석 결과에서만 이미지 생성 버튼을 보여 준다 */}
+            {currentBodyType.fromApi ? (
+              <View style={styles.genBox}>
+                <View style={styles.genBtnRow}>
+                  <TouchableOpacity
+                    style={[styles.genBtn, imageBusy && styles.genBtnDisabled]}
+                    disabled={!!imageBusy}
+                    activeOpacity={0.85}
+                    onPress={() => makeImage('outfit', selectedLookIndex, !!curOutfit.imageUrl)}
+                  >
+                    {imageBusy === `outfit-${selectedLookIndex}` ? (
+                      <ActivityIndicator size="small" color="#FCA311" />
+                    ) : (
+                      <Text style={styles.genBtnText}>
+                        {curOutfit.imageUrl ? '🔄 코디 이미지 다시' : '🖼 코디 이미지 보기'}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                  {currentBodyType.source === 'photo' ? (
+                    <TouchableOpacity
+                      style={[styles.genBtn, styles.genBtnAccent, imageBusy && styles.genBtnDisabled]}
+                      disabled={!!imageBusy}
+                      activeOpacity={0.85}
+                      onPress={() => makeImage('fitting', selectedLookIndex, !!curOutfit.fittingImageUrl)}
+                    >
+                      {imageBusy === `fitting-${selectedLookIndex}` ? (
+                        <ActivityIndicator size="small" color="#14213D" />
+                      ) : (
+                        <Text style={[styles.genBtnText, styles.genBtnAccentText]}>
+                          {curOutfit.fittingImageUrl ? '🔄 다시 입혀 보기' : '👗 내 사진에 입혀 보기'}
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+                <Text style={styles.genNotice}>
+                  {imageBusy
+                    ? 'AI가 이미지를 만들고 있어요. 10~20초 정도 걸려요.'
+                    : currentBodyType.source === 'photo'
+                      ? '입혀 보기는 분석에 쓴 내 전신 사진으로 AI 이미지를 만들어요. 기록을 지우면 함께 지워져요.'
+                      : '코디 아이템으로 AI가 만든 참고 이미지예요. 실제 판매 상품 사진이 아니에요.'}
+                </Text>
+              </View>
             ) : null}
             <View style={styles.outfitContent}>
               <View style={styles.outfitTagRow}>
@@ -1937,40 +2081,46 @@ export default function App() {
           </View>
         </View>
 
-        {/* 9. 부족한 캡슐 아이템 제휴 쇼핑 카드 (제휴 수익 모델) */}
-        <View style={styles.capsuleCard}>
-          <View style={styles.capsuleHeader}>
-            <View style={styles.capsuleBadge}>
-              <Text style={styles.capsuleBadgeText}>CAPSULE CLOSET AI RECOMMENDATION</Text>
+        {/* 9. 부족한 캡슐 아이템 쇼핑 카드 */}
+        {missingCapsuleItem ? (
+          <View style={styles.capsuleCard}>
+            <View style={styles.capsuleHeader}>
+              <View style={styles.capsuleBadge}>
+                <Text style={styles.capsuleBadgeText}>CAPSULE CLOSET AI RECOMMENDATION</Text>
+              </View>
+              <Text style={styles.capsuleTitle}>지금 옷장에 꼭 필요한 캡슐 아이템</Text>
+              <Text style={styles.capsuleCategory}>[{missingCapsuleItem.category}]</Text>
             </View>
-            <Text style={styles.capsuleTitle}>지금 옷장에 꼭 필요한 캡슐 아이템</Text>
-            <Text style={styles.capsuleCategory}>[{missingCapsuleItem.category}]</Text>
-          </View>
 
-          <View style={styles.capsuleBody}>
-            <Text style={styles.capsuleItemName}>{missingCapsuleItem.itemTitle}</Text>
-            <Text style={styles.capsuleWhy}>{missingCapsuleItem.whyNeed}</Text>
-            <View style={styles.capsuleExpandBox}>
-              <Text style={styles.capsuleExpandText}>
-                ✨ 이 아이템 하나로 <Text style={styles.goldAccent}>{missingCapsuleItem.expandCount}</Text> 확장 가능!
-              </Text>
+            <View style={styles.capsuleBody}>
+              <Text style={styles.capsuleItemName}>{missingCapsuleItem.itemTitle}</Text>
+              <Text style={styles.capsuleWhy}>{missingCapsuleItem.whyNeed}</Text>
+              {missingCapsuleItem.expandCount ? (
+                <View style={styles.capsuleExpandBox}>
+                  <Text style={styles.capsuleExpandText}>
+                    ✨ 이 아이템 하나로 <Text style={styles.goldAccent}>{missingCapsuleItem.expandCount}</Text> 확장 가능!
+                  </Text>
+                </View>
+            ) : null}
+              <Text style={styles.capsulePrice}>{missingCapsuleItem.price}</Text>
+
+              <TouchableOpacity
+                style={styles.capsuleShopBtn}
+                activeOpacity={0.85}
+                onPress={() =>
+                  openShoppingLink(
+                    missingCapsuleItem.searchQuery,
+                    `🛍️ '${missingCapsuleItem.itemTitle}' 쇼핑 검색`
+                  )
+                }
+              >
+                <Text style={styles.capsuleShopBtnText}>
+                  {missingCapsuleItem.fromApi ? '쇼핑몰에서 찾아보기 🛒' : '제휴 최저가 확인 및 쇼핑하기 🛒'}
+                </Text>
+              </TouchableOpacity>
             </View>
-            <Text style={styles.capsulePrice}>{missingCapsuleItem.price}</Text>
-
-            <TouchableOpacity
-              style={styles.capsuleShopBtn}
-              activeOpacity={0.85}
-              onPress={() =>
-                openShoppingLink(
-                  missingCapsuleItem.searchQuery,
-                  `🛍️ '${missingCapsuleItem.itemTitle}' 제휴 최저가 검색`
-                )
-              }
-            >
-              <Text style={styles.capsuleShopBtnText}>제휴 최저가 확인 및 쇼핑하기 🛒</Text>
-            </TouchableOpacity>
           </View>
-        </View>
+        ) : null}
 
         {/* 하단 공유 & 초기화 버튼 */}
         <View style={styles.resultActionsRow}>
@@ -2024,7 +2174,9 @@ export default function App() {
                   <Image source={{ uri: h.thumbnailUrl }} style={styles.historyThumb} resizeMode="cover" />
                 ) : (
                   <View style={[styles.historyThumb, styles.historyThumbEmpty]}>
-                    <Text style={styles.historyThumbEmptyText}>사진{'\n'}만료</Text>
+                    <Text style={styles.historyThumbEmptyText}>
+                      {h.source === 'avatar' ? `가상의${'\n'}나` : `사진${'\n'}만료`}
+                    </Text>
                   </View>
                 )}
                 <View style={styles.historyInfo}>
@@ -4014,6 +4166,55 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: '#FCA311',
+  },
+  // 4·5단계: 코디 이미지 · 가상 피팅
+  fittingResultImage: {
+    width: '100%',
+    height: 420,
+    backgroundColor: '#F1F5F9',
+  },
+  fittingResultLabel: {
+    fontSize: 11,
+    color: '#64748B',
+    textAlign: 'center',
+    paddingVertical: 6,
+  },
+  genBox: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+  },
+  genBtnRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  genBtn: {
+    flex: 1,
+    minHeight: 44,
+    backgroundColor: '#14213D',
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  genBtnAccent: {
+    backgroundColor: '#FCA311',
+  },
+  genBtnDisabled: {
+    opacity: 0.55,
+  },
+  genBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FCA311',
+  },
+  genBtnAccentText: {
+    color: '#14213D',
+  },
+  genNotice: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 8,
+    lineHeight: 16,
   },
   capsuleCard: {
     backgroundColor: '#14213D',

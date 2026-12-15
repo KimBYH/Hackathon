@@ -19,12 +19,15 @@ from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import ValidationError
 
-from schemas import CoordiResponse, check_against_request
+from schemas import CoordiResponse, SkinTone, check_against_request
 
 log = logging.getLogger("ai.gemini")
 
 DEFAULT_MODEL = "gemini-3.8-flash"
 PROMPT_PATH = Path(__file__).parent / "prompts" / "coordi_v1.txt"
+# 아바타(사진 없음) 모드: 사진 판정 규칙(1~2)만 이 파일로 바꾸고 3번 규칙부터는 coordi_v1.txt를 그대로 쓴다.
+AVATAR_HEAD_PATH = Path(__file__).parent / "prompts" / "coordi_avatar_head.txt"
+SHARED_RULES_MARKER = "3. 인종"
 # 남은 시간이 이보다 적으면 재시도하지 않는다(어차피 끝나지 못한다).
 MIN_RETRY_SEC = 6.0
 MAX_ATTEMPTS = 2
@@ -32,7 +35,17 @@ MAX_ATTEMPTS = 2
 FIRST_ATTEMPT_CAP_SEC = 15.0
 
 GENDER_LABELS = {"male": "남성", "female": "여성", "unspecified": "미입력"}
-OCCASION_LABELS = {"work": "출근", "date": "데이트", "weekend": "주말 나들이", "daily": "데일리"}
+OCCASION_LABELS = {
+    "work": "출근", "date": "데이트", "weekend": "주말 나들이", "daily": "데일리", "wedding": "하객룩(결혼식 하객)",
+}
+# schemas.BodyConcern. 프롬프트에는 "무엇을 살릴지"로 쓴다 (단점 표현 금지, 규칙 3).
+BODY_CONCERN_LABELS = {
+    "legs": "하체·골반 라인을 자연스럽게 정리하고 싶음",
+    "shoulder": "어깨선이 더 넓어 보이고 싶음",
+    "belly": "복부·허리 라인을 편하게 정리하고 싶음",
+    "skinny": "마른 체형에 볼륨감을 더하고 싶음",
+    "height": "키가 커 보이고 다리가 길어 보이고 싶음",
+}
 # schemas.StylePref와 같은 순서·같은 키. 앱 화면 표기도 이 이름을 쓴다.
 STYLE_LABELS = {
     "minimal": "미니멀",
@@ -60,6 +73,22 @@ STYLE_RULE_AUTO = (
     "   - extend: keep의 스타일에 다른 스타일 아이템을 한두 개 섞어 한 단계만 바꾼다.\n"
     "   - try: 체형에 잘 어울리지만 지금과 다른 새 스타일을 제안한다."
 )
+
+
+# schemas.AvatarBuild / AvatarSkin (앱 '가상의 나' 선택지)
+AVATAR_BUILD_LABELS = {
+    "slim": "슬림형 (호리호리한 일자 실루엣)",
+    "standard": "표준형 (어깨·허리·골반이 고른 균형 잡힌 비율)",
+    "athletic": "탄탄한 근육형 (어깨·가슴이 발달한 실루엣)",
+    "curve": "볼륨형 (골반·하체에 볼륨이 있는 실루엣)",
+}
+AVATAR_SKIN_LABELS = {
+    "pale": "밝고 쿨한 톤", "natural": "밝은 웜 톤", "sand": "중간 밝기의 웜 톤", "bronze": "깊은 웜 톤",
+}
+# 사용자가 고른 피부 톤을 그대로 결과에 쓴다 (AI가 다르게 적어도 덮어쓴다)
+AVATAR_SKIN_TONES = {
+    "pale": ("밝은 편", "쿨"), "natural": ("밝은 편", "웜"), "sand": ("중간", "웜"), "bronze": ("어두운 편", "웜"),
+}
 
 
 class AiParseFailed(Exception):
@@ -100,17 +129,28 @@ def _template() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
 
 
+@lru_cache
+def _avatar_template() -> str:
+    base = _template()
+    shared = base[base.index(SHARED_RULES_MARKER):]
+    return AVATAR_HEAD_PATH.read_text(encoding="utf-8") + shared
+
+
 def build_prompt(
     gender: str,
     occasion: str,
     height_cm: int | None = None,
     style_prefs: list[str] | None = None,
     has_face: bool = False,
+    body_concern: str | None = None,
+    feels_like_c: int | None = None,
+    avatar: dict | None = None,
 ) -> str:
-    """입력 값은 main.py에서 이미 검증됐다고 가정한다."""
+    """입력 값은 main.py에서 이미 검증됐다고 가정한다. avatar={build, skin}이면 사진 없는 아바타 프롬프트."""
     styles = ", ".join(STYLE_LABELS[s] for s in style_prefs) if style_prefs else "없음 (AI 추천)"
     style_rule = STYLE_RULE_SELECTED.format(codes=", ".join(style_prefs)) if style_prefs else STYLE_RULE_AUTO
-    return _template().format(
+    template = _avatar_template() if avatar else _template()
+    prompt = template.format(
         style_catalog=", ".join(f"{code}({label})" for code, label in STYLE_LABELS.items()),
         style_rule=style_rule,
         gender=GENDER_LABELS[gender],
@@ -119,7 +159,13 @@ def build_prompt(
         occasion=occasion,
         occasion_label=OCCASION_LABELS[occasion],
         face_note="두 번째 이미지는 얼굴 정면 사진이다." if has_face else "얼굴 사진은 없다.",
+        body_concern=BODY_CONCERN_LABELS[body_concern] if body_concern else "없음",
+        feels_like=f"{feels_like_c}도" if feels_like_c is not None else "미입력",
     )
+    if avatar:
+        prompt += (f"\n가상 체형: {AVATAR_BUILD_LABELS[avatar['build']]}"
+                   f" / 피부 톤: {AVATAR_SKIN_LABELS[avatar['skin']]}")
+    return prompt
 
 
 _CONFIG = types.GenerateContentConfig(
@@ -148,7 +194,8 @@ def usage_summary(res) -> str | None:
 
 
 async def _call_once(model: str, contents: list, occasion: str, style_prefs: list[str],
-                     request_id: str = "-") -> CoordiResponse:
+                     request_id: str = "-", body_concern: str | None = None,
+                     feels_like_c: int | None = None, avatar: dict | None = None) -> CoordiResponse:
     res = await _client().aio.models.generate_content(model=model, contents=contents, config=_CONFIG)
     # 형식이 틀려 재시도하는 회차도 요금이 나가므로 검증 전에 기록한다
     usage = usage_summary(res)
@@ -158,8 +205,20 @@ async def _call_once(model: str, contents: list, occasion: str, style_prefs: lis
         # 안전 필터 차단 등으로 본문이 없음
         raise ValueError(f"빈 응답 (finish_reason={_finish_reason(res)})")
     parsed = CoordiResponse.model_validate_json(res.text)
-    check_against_request(parsed, occasion, style_prefs)
+    if avatar is not None and not parsed.valid:
+        raise ValueError("아바타 모드인데 valid=false")
+    check_against_request(parsed, occasion, style_prefs, body_concern, feels_like_c)
     return parsed
+
+
+def _apply_avatar(res: CoordiResponse, avatar: dict) -> None:
+    """사진이 없으므로 사진에서만 알 수 있는 값은 비우고, 피부 톤은 사용자가 고른 값으로 맞춘다."""
+    res.valid, res.reason = True, None
+    if res.analysis is not None:
+        res.analysis.face_shape = None
+        res.analysis.current_style = None
+        brightness, undertone = AVATAR_SKIN_TONES[avatar["skin"]]
+        res.analysis.skin_tone = SkinTone(brightness=brightness, undertone=undertone)
 
 
 def _finish_reason(res: types.GenerateContentResponse) -> str | None:
@@ -171,8 +230,8 @@ def _finish_reason(res: types.GenerateContentResponse) -> str | None:
 
 async def request_coordi(
     *,
-    body: bytes,
-    body_mime: str,
+    body: bytes | None,
+    body_mime: str | None,
     face: bytes | None,
     face_mime: str | None,
     gender: str,
@@ -180,12 +239,21 @@ async def request_coordi(
     height_cm: int | None,
     style_prefs: list[str],
     request_id: str = "-",
+    body_concern: str | None = None,
+    feels_like_c: int | None = None,
+    avatar: dict | None = None,
 ) -> CoordiResponse:
-    """호출 순서: [전신 이미지, (얼굴 이미지), 프롬프트]. mime은 업로드된 파일의 실제 형식을 쓴다."""
-    contents: list = [types.Part.from_bytes(data=body, mime_type=body_mime)]
-    if face:
-        contents.append(types.Part.from_bytes(data=face, mime_type=face_mime or "image/jpeg"))
-    contents.append(build_prompt(gender, occasion, height_cm, style_prefs, has_face=bool(face)))
+    """호출 순서: [전신 이미지, (얼굴 이미지), 프롬프트]. mime은 업로드된 파일의 실제 형식을 쓴다.
+    avatar={build, skin}이면 이미지 없이 프롬프트만 보낸다(3단계 '가상의 나')."""
+    contents: list = []
+    if avatar is None:
+        if body is None:
+            raise ValueError("body or avatar is required")
+        contents.append(types.Part.from_bytes(data=body, mime_type=body_mime or "image/jpeg"))
+        if face:
+            contents.append(types.Part.from_bytes(data=face, mime_type=face_mime or "image/jpeg"))
+    contents.append(build_prompt(gender, occasion, height_cm, style_prefs, has_face=bool(face) and avatar is None,
+                                 body_concern=body_concern, feels_like_c=feels_like_c, avatar=avatar))
 
     deadline = time.monotonic() + timeout_sec()
     fallback = fallback_model()
@@ -195,8 +263,11 @@ async def request_coordi(
         remaining = deadline - time.monotonic()
         limit = min(remaining, FIRST_ATTEMPT_CAP_SEC) if attempt == 1 and fallback else remaining
         try:
-            result = await asyncio.wait_for(_call_once(model, contents, occasion, style_prefs, request_id), timeout=limit)
+            result = await asyncio.wait_for(_call_once(model, contents, occasion, style_prefs, request_id, body_concern, feels_like_c, avatar),
+                timeout=limit)
             log.info("req=%s attempt=%d model=%s ok", request_id, attempt, model)
+            if avatar is not None:
+                _apply_avatar(result, avatar)
             return result
         except asyncio.TimeoutError:
             log.warning("req=%s attempt=%d model=%s timeout after %.1fs", request_id, attempt, model, limit)

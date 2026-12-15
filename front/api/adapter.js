@@ -4,7 +4,7 @@
 
 export const GENDER_TO_API = { FEMALE: 'female', MALE: 'male' };
 
-const OCCASION_LABELS = { work: '출근', date: '데이트', weekend: '주말 나들이', daily: '데일리' };
+const OCCASION_LABELS = { work: '출근', date: '데이트', weekend: '주말 나들이', daily: '데일리', wedding: '하객' };
 export const occasionLabel = (code) => OCCASION_LABELS[code] || code;
 const ROLE_LABELS = { keep: '지금 스타일', extend: '조금 변화', try: '새 시도' };
 const CATEGORY_LABELS = { top: '상의', bottom: '하의', outer: '아우터', shoes: '신발', accessory: '액세서리' };
@@ -21,7 +21,7 @@ export const OCCASION_OPTIONS = [
   { label: '출근/면접', code: 'work' },
   { label: '데이트', code: 'date' },
   { label: '주말 나들이', code: 'weekend' },
-  { label: '하객룩', code: null },
+  { label: '하객룩', code: 'wedding' },
 ];
 export const DEFAULT_OCCASION = '데일리';
 
@@ -34,6 +34,16 @@ export function buildAnalysisRequest(occasionLabel, styleCodes) {
   const occasion = OCCASION_OPTIONS.find((o) => o.label === occasionLabel)?.code;
   if (!occasion) return null;
   return { occasion, stylePrefs: styleCodes.slice(0, MAX_STYLES) };
+}
+
+/** '가상의 나' 선택값(mockData AVATAR_CONFIG id) → 서버 값. BUILDS: SLIM… → slim…, SKIN_TONES는 id가 같다 */
+const AVATAR_BUILDS = ['slim', 'standard', 'athletic', 'curve'];
+const AVATAR_SKINS = ['pale', 'natural', 'sand', 'bronze'];
+export function buildAvatarInput(buildId, skinId) {
+  const build = String(buildId || '').toLowerCase();
+  const skin = String(skinId || '').toLowerCase();
+  if (!AVATAR_BUILDS.includes(build) || !AVATAR_SKINS.includes(skin)) return null;
+  return { build, skin };
 }
 
 // mock '부족한 캡슐 아이템'은 예전 TPO 이름으로 키가 잡혀 있다 (스타일 우선, 없으면 상황)
@@ -71,7 +81,23 @@ export function toBodyType(res) {
     id: 'API',
     fromApi: true,
     analysisId: res.analysisId,
+    // photo: 사진 분석(가상 피팅 가능) / avatar: '가상의 나' 분석(사진 없음)
+    source: res.source || 'photo',
     skinTone: a.skin_tone || null, // { brightness, undertone: 웜|쿨|뉴트럴 } 또는 null
+    // 체형 고민·체감 기온을 보냈을 때만 채워진다
+    concernAdvice: a.concern_advice || null,
+    weatherTip: a.weather_tip || null,
+    // 결과 화면 '캡슐 아이템' 카드 (mock MISSING_CAPSULE_ITEMS와 같은 모양)
+    capsule: a.capsule_item
+      ? {
+          itemTitle: a.capsule_item.name,
+          category: CATEGORY_LABELS[a.capsule_item.category] || a.capsule_item.category,
+          whyNeed: a.capsule_item.reason,
+          expandCount: null,
+          price: priceRange(a.capsule_item.price_min, a.capsule_item.price_max),
+          searchQuery: a.capsule_item.name,
+        }
+      : null,
     typeName: a.body_type || '분석 결과',
     englishName: currentStyle ? `지금 스타일 · ${currentStyle}` : 'AI ANALYSIS',
     badgeTag: `#${(a.body_type || '체형').replace(/\s+/g, '_')}`,
@@ -91,7 +117,8 @@ export function toBodyType(res) {
       ['어깨', p.shoulder],
       ['허리', p.waist],
       ['다리', p.leg],
-      ['얼굴형', a.face_shape || '얼굴 사진 없음'],
+      // 아바타 분석은 얼굴을 보지 않으므로 얼굴형 줄을 뺀다
+      ['얼굴형', res.source === 'avatar' ? null : a.face_shape || '얼굴 사진 없음'],
       ['피부 톤', tone ? `${tone.brightness} · ${tone.undertone}` : '판단할 만큼 보이지 않음'],
     ].filter(([, v]) => v),
     doTips: [
@@ -110,7 +137,9 @@ export function toBodyType(res) {
         tag: `#${occ}룩`,
         subTag: [style, role].filter(Boolean).join(' · '),
         title: o.title,
-        imageUrl: null, // 서버는 코디 이미지를 만들지 않는다
+        // 4·5단계: 이미 만든 코디 이미지·가상 피팅 이미지 (2분 만료 URL). 없으면 화면에서 '만들기' 버튼
+        imageUrl: res.outfitImageUrls?.[idx] || null,
+        fittingImageUrl: res.fittingImageUrls?.[idx] || null,
         reason: o.reason,
         total: outfitTotal(o.items || []),
         items: (o.items || []).map((i) => ({

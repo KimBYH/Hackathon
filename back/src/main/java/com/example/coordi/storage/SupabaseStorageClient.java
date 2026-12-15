@@ -35,19 +35,41 @@ public class SupabaseStorageClient {
         this.props = props;
     }
 
-    /** POST /object/{bucket}/{path} */
+    /** POST /object/{bucket}/{path}. 같은 경로가 있으면 실패한다. */
     public void upload(String path, byte[] bytes, MediaType contentType) {
+        upload(path, bytes, contentType, false);
+    }
+
+    /** upsert=true면 같은 경로의 파일을 덮어쓴다 (생성 이미지 다시 만들기) */
+    public void upload(String path, byte[] bytes, MediaType contentType, boolean upsert) {
         try {
             webClient.post()
                     .uri(objectUri("/object/", path))
                     .contentType(contentType)
-                    .header("x-upsert", "false")
+                    .header("x-upsert", String.valueOf(upsert))
                     .bodyValue(bytes)
                     .retrieve()
                     .toBodilessEntity()
                     .block();
         } catch (Exception e) {
             throw storageError("upload " + path, e);
+        }
+    }
+
+    /** GET /object/authenticated/{bucket}/{path} → 파일 바이트 (service role 키로 비공개 버킷을 읽는다) */
+    public byte[] download(String path) {
+        try {
+            byte[] bytes = webClient.get()
+                    .uri(objectUri("/object/authenticated/", path))
+                    .retrieve()
+                    .bodyToMono(byte[].class)
+                    .block();
+            if (bytes == null || bytes.length == 0) {
+                throw new IllegalStateException("empty object");
+            }
+            return bytes;
+        } catch (Exception e) {
+            throw storageError("download " + path, e);
         }
     }
 

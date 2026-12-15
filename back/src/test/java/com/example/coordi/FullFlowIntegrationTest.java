@@ -23,6 +23,7 @@ import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -57,7 +58,7 @@ import static org.mockito.Mockito.verify;
 })
 class FullFlowIntegrationTest {
 
-    record Req(String method, String path, String contentType, String auth, byte[] body) {
+    record Req(String method, String path, String contentType, String auth, byte[] body, String upsert) {
         String text() {
             return new String(body, StandardCharsets.UTF_8);
         }
@@ -86,12 +87,30 @@ class FullFlowIntegrationTest {
                     default -> send(ex, 200, AI_OK);
                 }
             });
+            // 3~5단계 (더 긴 경로가 /ai/coordi보다 먼저 맞는다)
+            s.createContext("/ai/coordi/avatar", ex -> {
+                aiCalls.add(new Req("POST", ex.getRequestURI().getPath(),
+                        ex.getRequestHeaders().getFirst("Content-Type"), null, ex.getRequestBody().readAllBytes(), null));
+                send(ex, 200, AI_OK);
+            });
+            for (String imagePath : List.of("/ai/outfit-image", "/ai/fitting")) {
+                s.createContext(imagePath, ex -> {
+                    aiCalls.add(new Req("POST", ex.getRequestURI().getPath(),
+                            ex.getRequestHeaders().getFirst("Content-Type"), null, ex.getRequestBody().readAllBytes(), null));
+                    if (aiMode.equals("502")) {
+                        send(ex, 502, "{\"error_code\":\"IMAGE_FAILED\"}");
+                    } else {
+                        sendBytes(ex, 200, "image/jpeg", GENERATED);
+                    }
+                });
+            }
             s.createContext("/storage/v1/", ex -> {
                 String path = ex.getRequestURI().getPath();
                 byte[] body = ex.getRequestBody().readAllBytes();
                 storageCalls.add(new Req(ex.getRequestMethod(), path,
                         ex.getRequestHeaders().getFirst("Content-Type"),
-                        ex.getRequestHeaders().getFirst("Authorization"), body));
+                        ex.getRequestHeaders().getFirst("Authorization"), body,
+                        ex.getRequestHeaders().getFirst("x-upsert")));
                 if (path.equals("/storage/v1/object/sign/photos")) {
                     JsonNode req = JsonMapper.builder().build().readTree(body);
                     StringBuilder sb = new StringBuilder("[");
@@ -103,6 +122,8 @@ class FullFlowIntegrationTest {
                     send(ex, 200, sb.append(']').toString());
                 } else if (path.startsWith("/storage/v1/object/sign/photos/")) {
                     send(ex, 200, "{\"signedURL\":\"" + path.substring("/storage/v1".length()) + "?token=t\"}");
+                } else if (path.startsWith("/storage/v1/object/authenticated/photos/")) {
+                    sendBytes(ex, 200, "image/jpeg", JPEG);
                 } else if (ex.getRequestMethod().equals("DELETE")) {
                     send(ex, 200, "[]");
                 } else {
@@ -119,6 +140,13 @@ class FullFlowIntegrationTest {
     static void send(HttpExchange ex, int status, String body) throws IOException {
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().add("Content-Type", "application/json");
+        ex.sendResponseHeaders(status, b.length);
+        ex.getResponseBody().write(b);
+        ex.close();
+    }
+
+    static void sendBytes(HttpExchange ex, int status, String type, byte[] b) throws IOException {
+        ex.getResponseHeaders().add("Content-Type", type);
         ex.sendResponseHeaders(status, b.length);
         ex.getResponseBody().write(b);
         ex.close();
@@ -154,6 +182,8 @@ class FullFlowIntegrationTest {
     final String bearer = "Bearer " + token;
     static final byte[] JPEG = TestImages.jpeg(32, 24);
     static final List<byte[]> aiImages = new CopyOnWriteArrayList<>();
+    static final List<Req> aiCalls = new CopyOnWriteArrayList<>();
+    static final byte[] GENERATED = TestImages.jpeg(30, 40);
 
     RestClient http;
 
@@ -161,6 +191,7 @@ class FullFlowIntegrationTest {
     void setUp() {
         storageCalls.clear();
         aiImages.clear();
+        aiCalls.clear();
         aiMode = "ok";
         http = RestClient.builder().baseUrl("http://localhost:" + port)
                 .defaultStatusHandler(s -> true, (req, res) -> { })
@@ -175,6 +206,8 @@ class FullFlowIntegrationTest {
         b.part("bodyImage", new ByteArrayResource(image)).filename("body.jpg").contentType(MediaType.IMAGE_JPEG);
         b.part("occasion", occasion);
         b.part("stylePrefs", "minimal,casual");
+        b.part("bodyConcern", "shoulder");
+        b.part("feelsLikeC", "-2.6");
         return http.post().uri("/api/analyses").header("Authorization", bearer)
                 .contentType(MediaType.MULTIPART_FORM_DATA).body(b.build()).retrieve().toEntity(String.class);
     }
@@ -207,6 +240,10 @@ class FullFlowIntegrationTest {
         assertThat(saved.getValue().getStatus()).isEqualTo("done");
         assertThat(saved.getValue().getModel()).isEqualTo("gemini-3.8-flash");
         assertThat(saved.getValue().getStylePrefs()).containsExactly("minimal", "casual");
+        assertThat(saved.getValue().getBodyConcern()).isEqualTo("shoulder");
+        assertThat(saved.getValue().getFeelsLikeC()).isEqualTo(-3);
+        assertThat(body.get("bodyConcern").asString()).isEqualTo("shoulder");
+        assertThat(body.get("feelsLikeC").asInt()).isEqualTo(-3);
         assertThat(saved.getValue().getAnalysis()).contains("\"body_type\"");
     }
 
@@ -322,7 +359,7 @@ class FullFlowIntegrationTest {
 
     Analysis stored(UUID id) {
         return Analysis.done(id, userId, userId + "/" + id + "_body.jpg", userId + "/" + id + "_face.jpg",
-                "date", new String[]{"street"}, "{\"body_type\":\"직사각형\"}", "[{\"title\":\"x\"}]");
+                "date", new String[]{"street"}, "belly", 4, "{\"body_type\":\"직사각형\"}", "[{\"title\":\"x\"}]");
     }
 
     @Test
@@ -353,6 +390,8 @@ class FullFlowIntegrationTest {
         assertThat(mine.getStatusCode().value()).isEqualTo(200);
         JsonNode body = json.readTree(mine.getBody());
         assertThat(body.get("occasion").asString()).isEqualTo("date");
+        assertThat(body.get("bodyConcern").asString()).isEqualTo("belly");
+        assertThat(body.get("feelsLikeC").asInt()).isEqualTo(4);
         assertThat(body.get("analysis").get("body_type").asString()).isEqualTo("직사각형");
         assertThat(body.get("outfits").get(0).get("title").asString()).isEqualTo("x");
 
@@ -381,6 +420,195 @@ class FullFlowIntegrationTest {
         assertThat(del.path()).isEqualTo("/storage/v1/object/photos");
         assertThat(del.text()).contains(id + "_body.jpg").contains(id + "_face.jpg").contains("prefixes");
         verify(analysisRepository).delete(a);
+    }
+
+    // ---------- 3단계: 아바타 분석 ----------
+
+    ResponseEntity<String> postAvatar(String body) {
+        return http.post().uri("/api/analyses/avatar").header("Authorization", bearer)
+                .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().toEntity(String.class);
+    }
+
+    @Test
+    void avatarAnalysisUsesProfileAndStoresNoPhoto() {
+        ResponseEntity<String> res = postAvatar("""
+                {"build":"athletic","skin":"sand","occasion":"wedding","stylePrefs":["classic","dandy"],
+                 "bodyConcern":"none","feelsLikeC":12.6}""");
+
+        assertThat(res.getStatusCode().value()).isEqualTo(201);
+        JsonNode body = json.readTree(res.getBody());
+        assertThat(body.get("source").asString()).isEqualTo("avatar");
+        assertThat(body.get("bodyImageUrl").isNull()).isTrue();
+        assertThat(body.get("avatar").get("build").asString()).isEqualTo("athletic");
+        assertThat(body.get("outfitImageUrls").size()).isEqualTo(3);
+        assertThat(body.get("outfitImageUrls").get(0).isNull()).isTrue();
+
+        JsonNode sent = json.readTree(aiCalls.get(0).body());
+        assertThat(aiCalls.get(0).path()).isEqualTo("/ai/coordi/avatar");
+        assertThat(sent.get("gender").asString()).isEqualTo("male");     // 프로필 값
+        assertThat(sent.get("height_cm").asInt()).isEqualTo(175);        // 프로필 값
+        assertThat(sent.get("build").asString()).isEqualTo("athletic");
+        assertThat(sent.get("skin").asString()).isEqualTo("sand");
+        assertThat(sent.get("occasion").asString()).isEqualTo("wedding");
+        assertThat(sent.get("style_prefs").toString()).isEqualTo("[\"classic\",\"dandy\"]");
+        assertThat(sent.has("body_concern")).isFalse();                  // none → 보내지 않음
+        assertThat(sent.get("feels_like_c").asInt()).isEqualTo(13);
+
+        ArgumentCaptor<Analysis> saved = ArgumentCaptor.forClass(Analysis.class);
+        verify(analysisRepository).save(saved.capture());
+        assertThat(saved.getValue().getSource()).isEqualTo("avatar");
+        assertThat(saved.getValue().getBodyImagePath()).isNull();
+        assertThat(saved.getValue().getAvatar()).contains("\"skin\":\"sand\"");
+        assertThat(storageCalls).isEmpty();                               // 사진 업로드 없음
+        assertThat(aiImages).isEmpty();
+    }
+
+    @Test
+    void avatarRejectsBadInputBeforeAi() {
+        for (String body : List.of(
+                "{\"build\":\"fat\",\"skin\":\"sand\",\"occasion\":\"work\"}",
+                "{\"build\":\"slim\",\"skin\":\"white\",\"occasion\":\"work\"}",
+                "{\"build\":\"slim\",\"skin\":\"sand\",\"occasion\":\"party\"}",
+                "{\"build\":\"slim\",\"skin\":\"sand\",\"occasion\":\"work\",\"stylePrefs\":[\"a,b\"]}",
+                "{\"build\":\"slim\",\"skin\":\"sand\",\"occasion\":\"work\",\"feelsLikeC\":50}",
+                "not json")) {
+            assertThat(postAvatar(body).getStatusCode().value()).as(body).isEqualTo(400);
+        }
+        assertThat(aiCalls).isEmpty();
+    }
+
+    @Test
+    void avatarNeedsHeightInProfile() {
+        given(userRepository.findByTokenHash(UserTokens.hash(token)))
+                .willReturn(Optional.of(User.create(userId, "female", null, UserTokens.hash(token))));
+        assertThat(postAvatar("{\"build\":\"slim\",\"skin\":\"sand\",\"occasion\":\"work\"}")
+                .getStatusCode().value()).isEqualTo(400);
+        assertThat(aiCalls).isEmpty();
+    }
+
+    // ---------- 4·5단계: 코디 이미지 · 가상 피팅 ----------
+
+    ResponseEntity<String> postImage(UUID id, int index, String kind, boolean regenerate) {
+        return http.post().uri("/api/analyses/{id}/outfits/{i}/{k}?regenerate={r}", id, index, kind, regenerate)
+                .header("Authorization", bearer).retrieve().toEntity(String.class);
+    }
+
+    @Test
+    void outfitImageIsGeneratedUploadedAndRecorded() {
+        UUID id = UUID.randomUUID();
+        given(analysisRepository.findByIdAndUserId(id, userId)).willReturn(Optional.of(stored(id)));
+
+        ResponseEntity<String> res = postImage(id, 0, "image", false);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        JsonNode body = json.readTree(res.getBody());
+        assertThat(body.get("generated").asBoolean()).isTrue();
+        assertThat(body.get("imageUrl").asString()).endsWith(id + "_outfit0.jpg?token=t");
+
+        Req ai = aiCalls.get(0);
+        assertThat(ai.path()).isEqualTo("/ai/outfit-image");
+        JsonNode sent = json.readTree(ai.body());
+        assertThat(sent.get("gender").asString()).isEqualTo("male");
+        assertThat(sent.get("outfit").get("title").asString()).isEqualTo("x");
+
+        Req upload = storageCalls.get(0);
+        assertThat(upload.path()).isEqualTo("/storage/v1/object/photos/" + userId + "/" + id + "_outfit0.jpg");
+        assertThat(upload.contentType()).isEqualTo("image/jpeg");
+        assertThat(upload.upsert()).isEqualTo("true");
+        assertThat(upload.body()).isEqualTo(GENERATED);
+        verify(analysisRepository).putImage(id, userId, "outfit0", userId + "/" + id + "_outfit0.jpg");
+    }
+
+    @Test
+    void existingImageIsReusedUnlessRegenerate() {
+        UUID id = UUID.randomUUID();
+        Analysis a = stored(id);
+        ReflectionTestUtils.setField(a, "images", "{\"outfit0\":\"" + userId + "/" + id + "_outfit0.jpg\"}");
+        given(analysisRepository.findByIdAndUserId(id, userId)).willReturn(Optional.of(a));
+
+        JsonNode reused = json.readTree(postImage(id, 0, "image", false).getBody());
+        assertThat(reused.get("generated").asBoolean()).isFalse();
+        assertThat(reused.get("imageUrl").asString()).endsWith(id + "_outfit0.jpg?token=t");
+        assertThat(aiCalls).isEmpty();
+
+        JsonNode again = json.readTree(postImage(id, 0, "image", true).getBody());
+        assertThat(again.get("generated").asBoolean()).isTrue();
+        assertThat(aiCalls).hasSize(1);
+    }
+
+    @Test
+    void fittingSendsStoredBodyPhoto() {
+        UUID id = UUID.randomUUID();
+        given(analysisRepository.findByIdAndUserId(id, userId)).willReturn(Optional.of(stored(id)));
+
+        ResponseEntity<String> res = postImage(id, 0, "fitting", false);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(json.readTree(res.getBody()).get("imageUrl").asString()).endsWith(id + "_fitting0.jpg?token=t");
+        assertThat(storageCalls.get(0).method()).isEqualTo("GET");
+        assertThat(storageCalls.get(0).path())
+                .isEqualTo("/storage/v1/object/authenticated/photos/" + userId + "/" + id + "_body.jpg");
+        Req ai = aiCalls.get(0);
+        assertThat(ai.path()).isEqualTo("/ai/fitting");
+        assertThat(ai.contentType()).startsWith("multipart/form-data");
+        assertThat(ai.text()).contains("name=\"body_image\"").contains("name=\"gender\"")
+                .contains("name=\"outfit\"").contains("{\"title\":\"x\"}");
+        verify(analysisRepository).putImage(id, userId, "fitting0", userId + "/" + id + "_fitting0.jpg");
+    }
+
+    @Test
+    void fittingIsNotAllowedForAvatarAndBadIndexIs404() {
+        UUID id = UUID.randomUUID();
+        Analysis avatar = Analysis.avatarDone(id, userId, "work", new String[0], null, null,
+                "{\"build\":\"slim\",\"skin\":\"pale\"}", "{}", "[{\"title\":\"x\"}]");
+        given(analysisRepository.findByIdAndUserId(id, userId)).willReturn(Optional.of(avatar));
+
+        ResponseEntity<String> fitting = postImage(id, 0, "fitting", false);
+        assertThat(fitting.getStatusCode().value()).isEqualTo(400);
+        assertThat(fitting.getBody()).contains("사진으로 분석한 기록");
+        assertThat(postImage(id, 3, "image", false).getStatusCode().value()).isEqualTo(404);
+        assertThat(postImage(id, 1, "image", false).getStatusCode().value()).isEqualTo(404); // 코디가 1세트뿐
+        assertThat(aiCalls).isEmpty();
+        verify(analysisRepository, never()).putImage(any(), any(), any(), any());
+    }
+
+    @Test
+    void imageFailureIs502WithoutUpload() {
+        UUID id = UUID.randomUUID();
+        given(analysisRepository.findByIdAndUserId(id, userId)).willReturn(Optional.of(stored(id)));
+        aiMode = "502";
+
+        ResponseEntity<String> res = postImage(id, 0, "image", false);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(502);
+        assertThat(res.getBody()).contains("\"errorCode\":\"IMAGE_FAILED\"");
+        assertThat(storageCalls).isEmpty();
+        verify(analysisRepository, never()).putImage(any(), any(), any(), any());
+    }
+
+    @Test
+    void detailSignsGeneratedImagesAndDeleteRemovesThem() {
+        UUID id = UUID.randomUUID();
+        Analysis a = stored(id);
+        ReflectionTestUtils.setField(a, "images", "{\"outfit2\":\"" + userId + "/" + id + "_outfit2.jpg\","
+                + "\"fitting0\":\"" + userId + "/" + id + "_fitting0.jpg\"}");
+        given(analysisRepository.findByIdAndUserId(id, userId)).willReturn(Optional.of(a));
+
+        JsonNode body = json.readTree(http.get().uri("/api/analyses/{id}", id)
+                .header("Authorization", bearer).retrieve().toEntity(String.class).getBody());
+        assertThat(body.get("source").asString()).isEqualTo("photo");
+        assertThat(body.get("outfitImageUrls").get(0).isNull()).isTrue();
+        assertThat(body.get("outfitImageUrls").get(2).asString()).endsWith(id + "_outfit2.jpg?token=t");
+        assertThat(body.get("fittingImageUrls").get(0).asString()).endsWith(id + "_fitting0.jpg?token=t");
+        assertThat(storageCalls).hasSize(1); // 사진 + 생성 이미지 일괄 서명 1회
+
+        storageCalls.clear();
+        http.method(HttpMethod.DELETE).uri("/api/analyses/{id}", id)
+                .header("Authorization", bearer).retrieve().toEntity(String.class);
+        String deleted = storageCalls.get(0).text();
+        for (String suffix : List.of("_body.jpg", "_face.jpg", "_outfit0.jpg", "_outfit2.jpg", "_fitting0.jpg", "_fitting2.jpg")) {
+            assertThat(deleted).contains(id + suffix);
+        }
     }
 
     @Test

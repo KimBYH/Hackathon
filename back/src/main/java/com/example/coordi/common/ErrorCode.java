@@ -10,6 +10,7 @@ public enum ErrorCode {
     AI_PARSE_FAILED(HttpStatus.BAD_GATEWAY, "분석에 실패했어요. 다시 시도해 주세요"),
     AI_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "분석 서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요"),
     AI_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT, "분석이 오래 걸리고 있어요. 다시 시도해 주세요"),
+    IMAGE_FAILED(HttpStatus.BAD_GATEWAY, "이미지를 만들지 못했어요. 잠시 후 다시 시도해 주세요"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "잠시 후 다시 시도해 주세요");
 
     private final HttpStatus status;

@@ -45,13 +45,13 @@ class AiClientTest {
     }
 
     static AiClient client(String baseUrl, int timeoutSec) {
-        AiProperties props = new AiProperties(baseUrl, "secret-key", timeoutSec);
+        AiProperties props = new AiProperties(baseUrl, "secret-key", timeoutSec, 60);
         return new AiClient(new WebClientConfig().aiWebClient(props), props);
     }
 
     static AiRequest request() {
         ImageFile jpeg = new ImageFile(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}, ImageFile.ImageType.JPEG);
-        return new AiRequest(jpeg, null, "male", 175, "work", List.of("minimal", "casual"));
+        return new AiRequest(jpeg, null, "male", 175, "work", List.of("minimal", "casual"), "shoulder", -3);
     }
 
     static HttpHandler respond(int status, String body) {
@@ -88,6 +88,8 @@ class AiClientTest {
                 .contains("name=\"height_cm\"").contains("175")
                 .contains("name=\"occasion\"").contains("work")
                 .contains("name=\"style_prefs\"").contains("minimal,casual")
+                .contains("name=\"body_concern\"").contains("shoulder")
+                .contains("name=\"feels_like_c\"").contains("-3")
                 .doesNotContain("face_image");
     }
 

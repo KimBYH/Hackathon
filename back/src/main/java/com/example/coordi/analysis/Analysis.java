@@ -25,6 +25,8 @@ public class Analysis implements Persistable<UUID> {
 
     public static final String STATUS_DONE = "done";
     public static final String MODEL = "gemini-3.8-flash";
+    public static final String SOURCE_PHOTO = "photo";
+    public static final String SOURCE_AVATAR = "avatar";
 
     @Id
     private UUID id;
@@ -32,7 +34,12 @@ public class Analysis implements Persistable<UUID> {
     @Column(name = "user_id", nullable = false)
     private UUID userId;
 
-    @Column(name = "body_image_path", nullable = false)
+    /** photo: 전신 사진 분석 / avatar: 사진 없이 '가상의 나'로 분석 (DB CHECK) */
+    @Column(nullable = false)
+    private String source;
+
+    /** 아바타 분석이면 null */
+    @Column(name = "body_image_path")
     private String bodyImagePath;
 
     @Column(name = "face_image_path")
@@ -45,6 +52,14 @@ public class Analysis implements Persistable<UUID> {
     @Column(name = "style_prefs", nullable = false, columnDefinition = "text[]")
     private String[] stylePrefs;
 
+    /** 사용자가 고른 체형 고민. 없으면 null (DB CHECK: legs|shoulder|belly|skinny|height) */
+    @Column(name = "body_concern")
+    private String bodyConcern;
+
+    /** 분석 당시 체감 기온(°C). 앱이 보내지 않았으면 null (DB CHECK: -30~45) */
+    @Column(name = "feels_like_c")
+    private Integer feelsLikeC;
+
     /** jsonb. FastAPI가 만든 JSON 원문(snake_case)을 그대로 저장한다. */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
@@ -53,6 +68,19 @@ public class Analysis implements Persistable<UUID> {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
     private String outfits;
+
+    /** 아바타 입력 {"build","skin"}. 사진 분석이면 null */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private String avatar;
+
+    /**
+     * 생성 이미지 경로 {"outfit0": path, "fitting1": path, ...}.
+     * 생성할 때마다 AnalysisRepository.putImage로 키 하나만 원자적으로 더하므로 엔티티 저장으로는 바꾸지 않는다.
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb", nullable = false, updatable = false)
+    private String images;
 
     @Column(nullable = false)
     private String model;
@@ -71,14 +99,19 @@ public class Analysis implements Persistable<UUID> {
     private boolean isNew = false;
 
     public static Analysis done(UUID id, UUID userId, String bodyImagePath, String faceImagePath,
-                                String occasion, String[] stylePrefs, String analysisJson, String outfitsJson) {
+                                String occasion, String[] stylePrefs, String bodyConcern, Integer feelsLikeC,
+                                String analysisJson, String outfitsJson) {
         Analysis a = new Analysis();
         a.id = id;
         a.userId = userId;
+        a.source = SOURCE_PHOTO;
+        a.images = "{}";
         a.bodyImagePath = bodyImagePath;
         a.faceImagePath = faceImagePath;
         a.occasion = occasion;
         a.stylePrefs = stylePrefs;
+        a.bodyConcern = bodyConcern;
+        a.feelsLikeC = feelsLikeC;
         a.analysis = analysisJson;
         a.outfits = outfitsJson;
         a.model = MODEL;
@@ -86,6 +119,21 @@ public class Analysis implements Persistable<UUID> {
         a.createdAt = OffsetDateTime.now();
         a.isNew = true;
         return a;
+    }
+
+    /** 3단계: 사진 없이 '가상의 나'로 분석한 결과 */
+    public static Analysis avatarDone(UUID id, UUID userId, String occasion, String[] stylePrefs,
+                                      String bodyConcern, Integer feelsLikeC, String avatarJson,
+                                      String analysisJson, String outfitsJson) {
+        Analysis a = done(id, userId, null, null, occasion, stylePrefs, bodyConcern, feelsLikeC,
+                analysisJson, outfitsJson);
+        a.source = SOURCE_AVATAR;
+        a.avatar = avatarJson;
+        return a;
+    }
+
+    public boolean isAvatar() {
+        return SOURCE_AVATAR.equals(source);
     }
 
     @Override

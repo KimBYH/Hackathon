@@ -10,6 +10,8 @@ public record AiRequest(
         String gender,
         Integer heightCm,      // nullable
         String occasion,
-        List<String> stylePrefs
+        List<String> stylePrefs,
+        String bodyConcern,    // nullable
+        Integer feelsLikeC     // nullable
 ) {
 }

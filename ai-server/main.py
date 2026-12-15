@@ -15,11 +15,16 @@ import uuid  # noqa: E402
 from typing import Annotated, Optional  # noqa: E402
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.responses import JSONResponse, Response  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
 from fastapi.security import APIKeyHeader  # noqa: E402
 
 import gemini_client  # noqa: E402
-from schemas import MAX_STYLE_PREFS, STYLE_PREFS, CoordiResponse, Gender, Occasion  # noqa: E402
+import image_client  # noqa: E402
+from schemas import (  # noqa: E402
+    MAX_STYLE_PREFS, STYLE_PREFS, AvatarCoordiRequest, BodyConcern, CoordiResponse, Gender, ImageOutfit,
+    Occasion, OutfitImageRequest,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("ai.api")
@@ -126,6 +131,8 @@ async def coordi(
     face_image: Annotated[Optional[UploadFile], File(description="얼굴 정면 사진 (선택)")] = None,
     height_cm: Annotated[Optional[int], Form(ge=100, le=250)] = None,
     style_prefs: Annotated[Optional[str], Form(description="쉼표 구분, 0~3개")] = None,
+    body_concern: Annotated[Optional[BodyConcern], Form(description="체형 고민 (선택)")] = None,
+    feels_like_c: Annotated[Optional[int], Form(ge=-30, le=45, description="체감 기온 °C (선택)")] = None,
 ):
     body, body_mime = await _read_image(body_image, "body_image")
     face, face_mime = None, None
@@ -138,7 +145,7 @@ async def coordi(
         result = await gemini_client.request_coordi(
             body=body, body_mime=body_mime, face=face, face_mime=face_mime,
             gender=gender, occasion=occasion, height_cm=height_cm, style_prefs=prefs,
-            request_id=request.state.request_id,
+            request_id=request.state.request_id, body_concern=body_concern, feels_like_c=feels_like_c,
         )
     except gemini_client.AiTimeout:
         request.state.result = "AI_TIMEOUT"
@@ -149,3 +156,82 @@ async def coordi(
 
     request.state.result = "OK" if result.valid else "INVALID_PHOTO"
     return result
+
+
+
+# ---------- 3단계: 아바타(사진 없이) 분석 ----------
+
+@app.post(
+    "/ai/coordi/avatar",
+    response_model=CoordiResponse,
+    dependencies=[Depends(_api_key_doc)],
+    summary="사진 없이 '가상의 나'(키·체형·피부 톤)로 분석 + 코디 3세트",
+    responses={
+        502: {"description": "재시도 후에도 응답 검증 실패", "content": {"application/json": {"example": {"error_code": "AI_PARSE_FAILED"}}}},
+        504: {"description": "Gemini 응답 시간 초과", "content": {"application/json": {"example": {"error_code": "AI_TIMEOUT"}}}},
+    },
+)
+async def coordi_avatar(request: Request, req: AvatarCoordiRequest):
+    try:
+        result = await gemini_client.request_coordi(
+            body=None, body_mime=None, face=None, face_mime=None,
+            gender=req.gender, occasion=req.occasion, height_cm=req.height_cm, style_prefs=list(req.style_prefs),
+            request_id=request.state.request_id, body_concern=req.body_concern, feels_like_c=req.feels_like_c,
+            avatar={"build": req.build, "skin": req.skin},
+        )
+    except gemini_client.AiTimeout:
+        request.state.result = "AI_TIMEOUT"
+        return _error(504, "AI_TIMEOUT")
+    except gemini_client.AiParseFailed:
+        request.state.result = "AI_PARSE_FAILED"
+        return _error(502, "AI_PARSE_FAILED")
+    request.state.result = "OK"
+    return result
+
+
+# ---------- 4·5단계: 코디 이미지 · 가상 피팅 ----------
+# 성공하면 JPEG 바이트(image/jpeg)를 그대로 돌려준다. 실패: 502 IMAGE_FAILED, 504 AI_TIMEOUT.
+
+_IMAGE_RESPONSES = {
+    200: {"content": {"image/jpeg": {}}, "description": "JPEG 이미지"},
+    502: {"description": "이미지가 오지 않음(안전 필터 등)", "content": {"application/json": {"example": {"error_code": "IMAGE_FAILED"}}}},
+    504: {"description": "시간 초과", "content": {"application/json": {"example": {"error_code": "AI_TIMEOUT"}}}},
+}
+
+
+async def _image_result(request: Request, coro) -> Response:
+    try:
+        data = await coro
+    except image_client.ImageTimeout:
+        request.state.result = "AI_TIMEOUT"
+        return _error(504, "AI_TIMEOUT")
+    except image_client.ImageFailed as e:
+        log.warning("req=%s image failed: %s", request.state.request_id, e)
+        request.state.result = "IMAGE_FAILED"
+        return _error(502, "IMAGE_FAILED")
+    request.state.result = "OK"
+    return Response(content=data, media_type="image/jpeg")
+
+
+@app.post("/ai/outfit-image", dependencies=[Depends(_api_key_doc)], response_class=Response,
+          summary="코디 아이템으로 플랫레이 이미지 생성", responses=_IMAGE_RESPONSES)
+async def outfit_image(request: Request, req: OutfitImageRequest):
+    return await _image_result(request, image_client.generate_outfit_image(
+        gender=req.gender, outfit=req.outfit, request_id=request.state.request_id))
+
+
+@app.post("/ai/fitting", dependencies=[Depends(_api_key_doc)], response_class=Response,
+          summary="전신 사진에 코디를 입힌 가상 피팅 이미지 생성", responses=_IMAGE_RESPONSES)
+async def fitting(
+    request: Request,
+    body_image: Annotated[UploadFile, File(description="전신 사진 (JPEG/PNG, 2MB 이하)")],
+    gender: Annotated[Gender, Form()],
+    outfit: Annotated[str, Form(description="코디 1세트 JSON (title, items[{category,name,color}])")],
+):
+    body, body_mime = await _read_image(body_image, "body_image")
+    try:
+        parsed = ImageOutfit.model_validate_json(outfit)
+    except ValidationError:
+        raise HTTPException(422, detail="outfit: 형식이 올바르지 않음") from None
+    return await _image_result(request, image_client.generate_fitting(
+        body=body, body_mime=body_mime, gender=gender, outfit=parsed, request_id=request.state.request_id))

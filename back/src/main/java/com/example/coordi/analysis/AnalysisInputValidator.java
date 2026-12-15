@@ -45,6 +45,73 @@ public class AnalysisInputValidator {
         return v;
     }
 
+    /** 아바타 체형 (slim | standard | athletic | curve) */
+    public String avatarBuild(String raw) {
+        return oneOf(raw, AllowedValues.AVATAR_BUILDS);
+    }
+
+    /** 아바타 피부 톤 (pale | natural | sand | bronze) */
+    public String avatarSkin(String raw) {
+        return oneOf(raw, AllowedValues.AVATAR_SKINS);
+    }
+
+    /** JSON 배열로 받은 선호 스타일. 규칙은 쉼표 문자열과 같다. */
+    public List<String> stylePrefsList(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        if (raw.stream().anyMatch(v -> v == null || v.contains(","))) {
+            throw badRequest();
+        }
+        return stylePrefs(String.join(",", raw));
+    }
+
+    /** JSON 숫자로 받은 체감 기온. 규칙은 문자열과 같다. */
+    public Integer feelsLikeNumber(Double raw) {
+        return raw == null ? null : feelsLikeC(String.valueOf(raw));
+    }
+
+    private static String oneOf(String raw, Set<String> allowed) {
+        String v = raw == null ? "" : raw.trim();
+        if (!allowed.contains(v)) {
+            throw badRequest();
+        }
+        return v;
+    }
+
+    /** 체형 고민. 비었거나 none이면 null(고민 없음). */
+    public String bodyConcern(String raw) {
+        if (raw == null || raw.isBlank() || raw.trim().equals("none")) {
+            return null;
+        }
+        String v = raw.trim();
+        if (!AllowedValues.BODY_CONCERNS.contains(v)) {
+            throw badRequest();
+        }
+        return v;
+    }
+
+    /** 체감 기온(°C). 소수는 반올림. 비었으면 null. */
+    public Integer feelsLikeC(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        double v;
+        try {
+            v = Double.parseDouble(raw.trim());
+        } catch (NumberFormatException e) {
+            throw badRequest();
+        }
+        if (Double.isNaN(v)) {
+            throw badRequest();
+        }
+        long rounded = Math.round(v);
+        if (rounded < AllowedValues.MIN_FEELS_LIKE_C || rounded > AllowedValues.MAX_FEELS_LIKE_C) {
+            throw badRequest();
+        }
+        return (int) rounded;
+    }
+
     /** "minimal, casual" → [minimal, casual]. 빈 값이면 빈 목록. 중복 제거, 최대 3개. */
     public List<String> stylePrefs(String raw) {
         if (raw == null || raw.isBlank()) {
