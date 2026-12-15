@@ -19,6 +19,7 @@ import {
   Modal,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import {
   BODY_TYPES_BY_GENDER,
   SAMPLE_MODELS_BY_GENDER,
@@ -122,6 +123,20 @@ const getRealtimeLayeringGuide = (temp) => {
   }
 };
 
+// 위치 확인 시간 제한(권한 창 포함). 넘으면 서울 기준으로 날씨를 보여 준다.
+const LOCATION_TIMEOUT_MS = 8000;
+// 실시간 날씨를 받아오지 못했을 때 레이어링 안내에 쓰는 예시 기온 (AI에는 보내지 않는다)
+const FALLBACK_TEMP = 7;
+// 내 위치를 쓰지 못해 서울 기준일 때 이유별 안내 (getUserLocation의 reason)
+const LOCATION_NOTES = {
+  denied: '위치 권한이 꺼져 있어 서울 기준이에요. 위치를 허용한 뒤 새로고침을 눌러 주세요.',
+  off: '휴대폰 위치 서비스(GPS)가 꺼져 있어 서울 기준이에요. 켠 뒤 새로고침을 눌러 주세요.',
+  unavailable: '현재 위치를 찾지 못해 서울 기준이에요. PC라면 Windows 설정 › 개인 정보 › 위치 서비스를 켜 주세요.',
+  timeout: '위치 확인이 늦어져 서울 기준이에요. 위치 허용 창이 떠 있다면 허용한 뒤 새로고침을 눌러 주세요.',
+  insecure: 'https가 아닌 주소라 브라우저가 위치를 막았어요. 서울 기준이에요. 휴대폰은 Expo Go로 열어 주세요.',
+  error: '위치를 확인하지 못해 서울 기준이에요. 새로고침을 눌러 다시 시도해 주세요.',
+};
+
 export default function App() {
   // 화면 단계: 'gender' | 'upload' | 'analyzing' | 'result'
   const [step, setStep] = useState('gender');
@@ -170,13 +185,17 @@ export default function App() {
   const [thermalSensitivityId, setThermalSensitivityId] = useState('normal');
 
   // 실시간 날씨 상태
+  // 처음에는 실제 값이 아니다(isLive=false). 화면은 '불러오는 중'으로 보이고, temp는 받아오지 못했을 때의 예시 기온이다.
   const [weatherData, setWeatherData] = useState({
-    temp: 7.3,
-    apparentTemp: 4.3,
-    weatherDesc: '약간 흐림',
-    icon: '⛅',
-    city: '서울특별시',
-    isLoading: false,
+    temp: FALLBACK_TEMP,
+    apparentTemp: FALLBACK_TEMP,
+    weatherDesc: '',
+    icon: '🌡️',
+    city: '',
+    isGps: false,
+    locationReason: null,
+    isLoading: true, // 첫 화면에서 바로 조회한다
+    isLive: false,
   });
 
   // 3초 분석 인터랙션 상태
@@ -184,6 +203,8 @@ export default function App() {
   // 서버 분석 결과(있으면 mock 대신 사용)와 서버 응답 대기 여부
   const [apiBodyType, setApiBodyType] = useState(null);
   const apiPendingRef = useRef(false);
+  // 초기화할 때마다 1씩 늘린다. 초기화 전에 보낸 분석 요청의 결과가 늦게 와도 화면을 바꾸지 않게 비교한다.
+  const runIdRef = useRef(0);
   // 코디 이미지·가상 피팅 생성 중인 항목 ('outfit-0', 'fitting-2' …) 또는 null. 한 번에 하나만 만든다(장당 10~20초, 비용 발생)
   const [imageBusy, setImageBusy] = useState(null);
   // 분석 기록 (서버 GET /api/analyses). resultSource: 결과 화면을 분석 직후에 연 것인지 기록에서 연 것인지
@@ -203,12 +224,71 @@ export default function App() {
     return `${month}월 ${date}일 (${day})`;
   })();
 
-  // 실시간 Open-Meteo 기상청 API 조회
+  // 현재 위치(GPS). 결과: { coords: { lat, lon, name } | null, reason }
+  // coords가 null이면 서울 기준으로 조회하고, reason으로 이유를 안내한다 (LOCATION_NOTES).
+  // 좌표는 소수 둘째 자리(약 1km)로 줄여 날씨 조회에만 쓰고, 서버에 보내거나 저장하지 않는다.
+  // 권한 창에 답하지 않으면 권한 요청이 끝나지 않으므로, 권한 요청까지 포함한 전체에 시간 제한을 둔다.
+  const getUserLocation = async () => {
+    // 웹은 https(또는 localhost)에서만 위치를 쓸 수 있다. 휴대폰 브라우저로 http://PC IP:8081에 들어오면 여기서 끝난다.
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.isSecureContext === false) {
+      return { coords: null, reason: 'insecure' };
+    }
+    const timeout = new Promise((resolve) =>
+      setTimeout(() => resolve({ coords: null, reason: 'timeout' }), LOCATION_TIMEOUT_MS)
+    );
+    const result = await Promise.race([locateOnce(), timeout]);
+    if (__DEV__ && result.reason) console.warn('[위치 확인 실패]', result.reason);
+    return result;
+  };
+
+  const locateOnce = async () => {
+    try {
+      if (Platform.OS !== 'web' && !(await Location.hasServicesEnabledAsync())) {
+        return { coords: null, reason: 'off' };
+      }
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') return { coords: null, reason: 'denied' };
+      let pos = await Location.getLastKnownPositionAsync({ maxAge: 10 * 60 * 1000 });
+      if (!pos) pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      if (!pos) return { coords: null, reason: 'unavailable' };
+      const lat = Math.round(pos.coords.latitude * 100) / 100;
+      const lon = Math.round(pos.coords.longitude * 100) / 100;
+      // 지역 이름은 휴대폰 OS가 알려 준다 (웹은 지원하지 않아 '내 위치'). 늦으면 이름 없이 진행한다.
+      let name = '내 위치';
+      if (Platform.OS !== 'web') {
+        try {
+          const [addr] = await Promise.race([
+            Location.reverseGeocodeAsync({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+            new Promise((resolve) => setTimeout(() => resolve([]), 3000)),
+          ]);
+          if (addr) {
+            const parts = [addr.region, addr.city || addr.subregion || addr.district].filter(Boolean);
+            const joined = [...new Set(parts)].join(' ');
+            if (joined) name = joined;
+          }
+        } catch {
+          // 이름을 못 얻어도 기온은 현재 위치 기준으로 보여 준다
+        }
+      }
+      return { coords: { lat, lon, name }, reason: null };
+    } catch (err) {
+      // 웹 GeolocationPositionError: 1 거부, 2 위치를 찾지 못함(Windows 위치 서비스 꺼짐 등), 3 시간 초과
+      if (err?.code === 1) return { coords: null, reason: 'denied' };
+      if (err?.code === 2 || err?.code === 3) return { coords: null, reason: 'unavailable' };
+      if (__DEV__) console.warn('[위치 확인 오류]', err?.message);
+      return { coords: null, reason: 'error' };
+    }
+  };
+
+  // 실시간 Open-Meteo 날씨 조회: 현재 위치 기준, 위치를 모르면 서울 기준
   const fetchRealtimeWeather = async () => {
     try {
       setWeatherData((prev) => ({ ...prev, isLoading: true }));
+      const { coords: here, reason } = await getUserLocation();
+      const lat = here ? here.lat : 37.5665;
+      const lon = here ? here.lon : 126.978;
       const res = await fetch(
-        'https://api.open-meteo.com/v1/forecast?latitude=37.5665&longitude=126.9780&current=temperature_2m,apparent_temperature,weather_code&timezone=Asia%2FSeoul'
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weather_code&timezone=auto`
       );
       const data = await res.json();
       if (data && data.current) {
@@ -219,10 +299,14 @@ export default function App() {
           apparentTemp: Math.round(cur.apparent_temperature * 10) / 10,
           weatherDesc: parsed.desc,
           icon: parsed.icon,
-          city: '서울특별시',
+          city: here ? here.name : '서울특별시',
+          isGps: !!here,
+          locationReason: reason, // isGps가 false일 때 서울 기준인 이유
           isLoading: false,
           isLive: true, // 실제로 받아온 기온일 때만 AI에 보낸다
         });
+      } else {
+        setWeatherData((prev) => ({ ...prev, isLoading: false }));
       }
     } catch (err) {
       console.log('실시간 날씨 불러오기 오류:', err);
@@ -252,6 +336,12 @@ export default function App() {
   const selectedThermal =
     COLD_HEAT_SENSITIVITY.find((t) => t.id === thermalSensitivityId) || COLD_HEAT_SENSITIVITY[1];
   const effectiveTemp = Math.round((weatherData.temp + selectedThermal.level) * 10) / 10;
+  // 날씨 배너 제목: 받아온 값이면 '📍 내 위치 실시간 날씨', 아니면 상태 문구
+  const weatherTitle = weatherData.isLive
+    ? `${weatherData.isGps ? '📍 ' : ''}${weatherData.city} 실시간 날씨`
+    : weatherData.isLoading
+      ? '내 위치 확인 중...'
+      : '실시간 날씨 연결 안 됨';
   const layeringGuide = getRealtimeLayeringGuide(effectiveTemp);
 
   // 선택된 퍼스널 컬러 및 체형 커버 객체
@@ -464,6 +554,7 @@ export default function App() {
     setApiBodyType(null);
     setStep('analyzing');
     const startedAt = Date.now();
+    const runId = runIdRef.current;
     try {
       const res = await requestAvatarAnalysis({
         gender: GENDER_TO_API[selectedGender] || 'unspecified',
@@ -476,15 +567,17 @@ export default function App() {
         weightKg,
       });
       await new Promise((r) => setTimeout(r, Math.max(0, 3000 - (Date.now() - startedAt))));
+      if (runId !== runIdRef.current) return; // 기다리는 동안 초기화됨
       setApiBodyType(toBodyType(res));
       setSelectedLookIndex(0);
       setStep('result');
     } catch (err) {
+      if (runId !== runIdRef.current) return;
       if (__DEV__) console.warn('[아바타 분석 실패]', err?.status, err?.code, err?.message);
       notify('분석에 실패했어요', err?.message || '잠시 후 다시 시도해 주세요.');
       setStep('upload');
     } finally {
-      apiPendingRef.current = false;
+      if (runId === runIdRef.current) apiPendingRef.current = false;
     }
   };
 
@@ -547,6 +640,7 @@ export default function App() {
     setApiBodyType(null);
     setStep('analyzing');
     const startedAt = Date.now();
+    const runId = runIdRef.current;
     try {
       const res = await requestAnalysis({
         imageUri: selectedImage,
@@ -561,11 +655,13 @@ export default function App() {
       });
       // 스캔 연출(3초)은 다 보여 준다
       await new Promise((r) => setTimeout(r, Math.max(0, 3000 - (Date.now() - startedAt))));
+      if (runId !== runIdRef.current) return; // 기다리는 동안 초기화됨
       setApiBodyType(toBodyType(res));
       setSelectedLookIndex(0);
       setResultSource('analysis');
       setStep('result');
     } catch (err) {
+      if (runId !== runIdRef.current) return;
       // 개발 중 원인 확인용: Expo 터미널에 상태 코드·오류 코드·문구가 찍힌다 (사진·토큰은 남기지 않음)
       if (__DEV__) console.warn('[분석 실패]', err?.status, err?.code, err?.message);
       const title = err?.code === 'INVALID_PHOTO' ? '사진을 다시 확인해 주세요' : '분석에 실패했어요';
@@ -573,7 +669,7 @@ export default function App() {
       notify(title, message);
       setStep('upload');
     } finally {
-      apiPendingRef.current = false;
+      if (runId === runIdRef.current) apiPendingRef.current = false;
     }
   };
 
@@ -655,19 +751,41 @@ export default function App() {
     return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
-  // 전체 초기화 및 처음으로
+  // 전체 초기화 및 처음으로 ("다시 분석", "성별 변경"이 같이 쓴다)
+  // 사용자가 고르는 값은 모두 여기서 처음 값(위 useState 초기값)으로 되돌린다. 선택 항목을 추가하면 여기에도 넣는다.
+  // 저장소(SecureStore·localStorage)에는 기기 ID와 토큰만 있어서 지울 필요가 없다.
   const resetAll = () => {
+    runIdRef.current += 1; // 진행 중이던 분석 결과는 버린다
+    apiPendingRef.current = false;
+    // 결과·분석
     setApiBodyType(null);
+    setResultSource('analysis');
+    setSelectedLookIndex(0);
+    setScanSeconds(0);
+    setImageBusy(null);
+    setShopSheet(null);
+    setBodyTypeId('STRAIGHT');
+    // 사진 모드 입력
+    setInputMode('photo');
     setSelectedImage(null);
     setFaceImage(null);
-    setInputMode('photo');
+    setPhotoHeight('');
+    setWeightInput('');
+    // 가상의 나 (키·헤어는 성별 기본값, 성별이 바뀌면 아래 useEffect가 다시 맞춘다)
+    setAvatarHeight(selectedGender === 'MALE' ? 178 : 165);
+    setAvatarHairId(selectedGender === 'MALE' ? 'm_dandy' : 'f_bob');
+    setAvatarBuildId('STANDARD');
+    setAvatarSkinId('natural');
+    setAvatarHairColor('#1C1917');
+    setFittedTopIndex(0);
+    setFittedBottomIndex(0);
+    setFittedShoesIndex(0);
+    // 스타일 설정
     setSelectedOccasion(DEFAULT_OCCASION);
     setSelectedStyles([]);
     setPersonalColorId('auto');
     setBodyCoverId('none');
     setThermalSensitivityId('normal');
-    setSelectedLookIndex(0);
-    setScanSeconds(0);
     setStep('gender');
   };
 
@@ -727,7 +845,7 @@ export default function App() {
   const shareReport = async () => {
     try {
       const modeText = inputMode === 'avatar' ? `[가상의 나 ${avatarHeight}cm · ${currentBuild.label}]` : '[실물 사진 분석]';
-      const shareMessage = `[Fit AI 체형 리포트 & 가상 피팅 룩북]\n\n👤 분석 대상: ${modeText}\n🎯 진단 결과: ${currentBodyType.typeName}\n📐 상하체 비율: ${currentBodyType.metrics.upperLowerRatio || currentBodyType.metrics.balanceComment}\n🎨 퍼스널 컬러: ${selectedPersonalColor.name}\n✨ 보완 체형: ${selectedBodyCover.label}\n🌡️ 실시간 기온: ${weatherData.temp}°C (체질 보정 ${effectiveTemp}°C)\n👔 추천 코디: ${currentBodyType.outfits[selectedLookIndex]?.title}\n\n💡 레이어링 공식: ${layeringGuide.formula}\n🛍️ 부족한 캡슐 아이템: ${missingCapsuleItem?.itemTitle || '-'}`;
+      const shareMessage = `[Fit AI 체형 리포트 & 가상 피팅 룩북]\n\n👤 분석 대상: ${modeText}\n🎯 진단 결과: ${currentBodyType.typeName}\n📐 상하체 비율: ${currentBodyType.metrics.upperLowerRatio || currentBodyType.metrics.balanceComment}\n🎨 퍼스널 컬러: ${selectedPersonalColor.name}\n✨ 보완 체형: ${selectedBodyCover.label}\n🌡️ ${weatherData.isLive ? `${weatherData.city} 실시간 기온` : '예시 기온'}: ${weatherData.temp}°C (체질 보정 ${effectiveTemp}°C)\n👔 추천 코디: ${currentBodyType.outfits[selectedLookIndex]?.title}\n\n💡 레이어링 공식: ${layeringGuide.formula}\n🛍️ 부족한 캡슐 아이템: ${missingCapsuleItem?.itemTitle || '-'}`;
       await Share.share({
         message: shareMessage,
       });
@@ -752,10 +870,7 @@ export default function App() {
           {step !== 'gender' && step !== 'history' && (
             <TouchableOpacity
               style={styles.genderSwitchBtn}
-              onPress={() => {
-                setSelectedImage(null);
-                setStep('gender');
-              }}
+              onPress={resetAll}
             >
               <Text style={styles.genderSwitchText}>
                 {selectedGender === 'FEMALE' ? '여성 컬렉션 ♀' : '남성 컬렉션 ♂'} · 변경
@@ -1051,13 +1166,26 @@ export default function App() {
             <View>
               <View style={styles.liveCityRow}>
                 <View style={styles.liveDot} />
-                <Text style={styles.weatherCityText}>{weatherData.city} 실시간 날씨</Text>
+                <Text style={styles.weatherCityText}>{weatherTitle}</Text>
                 <Text style={styles.weatherDateText}>· {todayDateStr}</Text>
               </View>
-              <Text style={styles.weatherTempText}>
-                현재 {weatherData.temp}°C
-                <Text style={styles.weatherEffectiveText}> (체질 반영: {effectiveTemp}°C)</Text>
-              </Text>
+              {weatherData.isLive && !weatherData.isGps ? (
+                <Text style={styles.weatherLocationNote}>
+                  {LOCATION_NOTES[weatherData.locationReason] || LOCATION_NOTES.error}
+                </Text>
+              ) : null}
+              {weatherData.isLive ? (
+                <Text style={styles.weatherTempText}>
+                  현재 {weatherData.temp}°C
+                  <Text style={styles.weatherEffectiveText}> (체질 반영: {effectiveTemp}°C)</Text>
+                </Text>
+              ) : (
+                <Text style={styles.weatherTempText}>
+                  {weatherData.isLoading
+                    ? '현재 기온 불러오는 중...'
+                    : `날씨를 불러오지 못했어요. 예시 기온 ${FALLBACK_TEMP}°C 기준으로 안내해요.`}
+                </Text>
+              )}
             </View>
           </View>
           <TouchableOpacity
@@ -1939,7 +2067,9 @@ export default function App() {
             <Text style={styles.weatherGuideIcon}>{weatherData.icon}</Text>
             <View>
               <Text style={styles.weatherGuideCity}>
-                {weatherData.city} 실시간 {weatherData.temp}°C
+                {weatherData.isLive
+                  ? `${weatherData.isGps ? '📍 ' : ''}${weatherData.city} 실시간 ${weatherData.temp}°C`
+                  : `예시 기온 ${weatherData.temp}°C`}
                 <Text style={styles.goldAccent}> (체질 보정: {effectiveTemp}°C, {selectedThermal.badge})</Text>
               </Text>
               <Text style={styles.weatherGuideCategory}>{layeringGuide.category}</Text>
@@ -2597,6 +2727,12 @@ const styles = StyleSheet.create({
   weatherDateText: {
     fontSize: 11,
     color: '#94A3B8',
+  },
+  weatherLocationNote: {
+    fontSize: 10,
+    color: '#94A3B8',
+    marginTop: 2,
+    marginBottom: 2,
   },
   weatherTempText: {
     fontSize: 13,
