@@ -70,6 +70,13 @@ function outfitTotal(items) {
   return min && max ? `이 코디 약 ${Math.round(min / 10000)}~${Math.round(max / 10000)}만 원` : '';
 }
 
+// AI 종합 판정 문구: AI 설명이 '어깨 라인이…', '허리선에…'처럼 부위 이름으로 시작하면 이름을 다시 붙이지 않는다
+// ("어깨 어깨 라인이" 방지, 예전 기록 포함). 값이 없으면 null.
+function withPart(part, text) {
+  if (!text) return null;
+  return text.trim().startsWith(part) ? text.trim() : `${part} ${text.trim()}`;
+}
+
 /** 서버 응답(AnalysisResponse) → 결과 화면용 체형 객체 */
 export function toBodyType(res) {
   const a = res.analysis || {};
@@ -111,7 +118,7 @@ export function toBodyType(res) {
       lowerPercent: null,
       shoulderScore: null,
       hipScore: null,
-      balanceComment: [p.shoulder && `어깨 ${p.shoulder}`, p.waist && `허리 ${p.waist}`, p.leg && `다리 ${p.leg}`]
+      balanceComment: [withPart('어깨', p.shoulder), withPart('허리', p.waist), withPart('다리', p.leg)]
         .filter(Boolean)
         .join(' · '),
     },

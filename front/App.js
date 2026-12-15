@@ -123,16 +123,20 @@ const getRealtimeLayeringGuide = (temp) => {
   }
 };
 
-// 위치 확인 시간 제한(권한 창 포함). 넘으면 서울 기준으로 날씨를 보여 준다.
+// 체형 지표(문장형)를 한 줄에 보여 줄 최대 글자 수. 넘으면 이름 아래 줄에 들여써서 보여 준다.
+const PROPORTION_INLINE_MAX = 12;
+// 위치를 이 시간 안에 못 찾으면 서울 기준 날씨를 먼저 보여 주고, 계속 찾다가 찾으면 바꾼다(권한 창 포함).
 const LOCATION_TIMEOUT_MS = 8000;
+// 이때까지도 못 찾으면 포기한다 (권한 창을 그냥 두거나 GPS가 끝나지 않는 경우)
+const LOCATION_GIVE_UP_MS = 45000;
 // 실시간 날씨를 받아오지 못했을 때 레이어링 안내에 쓰는 예시 기온 (AI에는 보내지 않는다)
 const FALLBACK_TEMP = 7;
 // 내 위치를 쓰지 못해 서울 기준일 때 이유별 안내 (getUserLocation의 reason)
 const LOCATION_NOTES = {
   denied: '위치 권한이 꺼져 있어 서울 기준이에요. 위치를 허용한 뒤 새로고침을 눌러 주세요.',
   off: '휴대폰 위치 서비스(GPS)가 꺼져 있어 서울 기준이에요. 켠 뒤 새로고침을 눌러 주세요.',
-  unavailable: '현재 위치를 찾지 못해 서울 기준이에요. PC라면 Windows 설정 › 개인 정보 › 위치 서비스를 켜 주세요.',
-  timeout: '위치 확인이 늦어져 서울 기준이에요. 위치 허용 창이 떠 있다면 허용한 뒤 새로고침을 눌러 주세요.',
+  unavailable: '현재 위치를 찾지 못해 서울 기준이에요. 실내라면 창가에서 새로고침을, PC라면 Windows 위치 서비스를 켜 주세요.',
+  locating: '내 위치를 찾는 중이라 우선 서울 기준이에요. 찾으면 자동으로 바뀌어요. (위치 허용 창이 떠 있다면 허용해 주세요)',
   insecure: 'https가 아닌 주소라 브라우저가 위치를 막았어요. 서울 기준이에요. 휴대폰은 Expo Go로 열어 주세요.',
   error: '위치를 확인하지 못해 서울 기준이에요. 새로고침을 눌러 다시 시도해 주세요.',
 };
@@ -227,18 +231,19 @@ export default function App() {
   // 현재 위치(GPS). 결과: { coords: { lat, lon, name } | null, reason }
   // coords가 null이면 서울 기준으로 조회하고, reason으로 이유를 안내한다 (LOCATION_NOTES).
   // 좌표는 소수 둘째 자리(약 1km)로 줄여 날씨 조회에만 쓰고, 서버에 보내거나 저장하지 않는다.
-  // 권한 창에 답하지 않으면 권한 요청이 끝나지 않으므로, 권한 요청까지 포함한 전체에 시간 제한을 둔다.
-  const getUserLocation = async () => {
+  // 권한 창에 답하지 않거나 GPS가 끝나지 않을 수 있어 최대 LOCATION_GIVE_UP_MS까지만 기다린다.
+  const getUserLocation = () => {
     // 웹은 https(또는 localhost)에서만 위치를 쓸 수 있다. 휴대폰 브라우저로 http://PC IP:8081에 들어오면 여기서 끝난다.
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.isSecureContext === false) {
-      return { coords: null, reason: 'insecure' };
+      return Promise.resolve({ coords: null, reason: 'insecure' });
     }
-    const timeout = new Promise((resolve) =>
-      setTimeout(() => resolve({ coords: null, reason: 'timeout' }), LOCATION_TIMEOUT_MS)
+    const giveUp = new Promise((resolve) =>
+      setTimeout(() => resolve({ coords: null, reason: 'unavailable' }), LOCATION_GIVE_UP_MS)
     );
-    const result = await Promise.race([locateOnce(), timeout]);
-    if (__DEV__ && result.reason) console.warn('[위치 확인 실패]', result.reason);
-    return result;
+    return Promise.race([locateOnce(), giveUp]).then((result) => {
+      if (__DEV__ && result.reason) console.warn('[위치 확인 실패]', result.reason);
+      return result;
+    });
   };
 
   const locateOnce = async () => {
@@ -248,8 +253,9 @@ export default function App() {
       }
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== 'granted') return { coords: null, reason: 'denied' };
-      let pos = await Location.getLastKnownPositionAsync({ maxAge: 10 * 60 * 1000 });
-      if (!pos) pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      let pos = await Location.getLastKnownPositionAsync({ maxAge: 60 * 60 * 1000 });
+      // 날씨는 약 1km 단위면 충분해서 빨리 잡히는 낮은 정확도(기지국·와이파이 위치)로 찾는다
+      if (!pos) pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Low });
       if (!pos) return { coords: null, reason: 'unavailable' };
       const lat = Math.round(pos.coords.latitude * 100) / 100;
       const lon = Math.round(pos.coords.longitude * 100) / 100;
@@ -281,36 +287,61 @@ export default function App() {
   };
 
   // 실시간 Open-Meteo 날씨 조회: 현재 위치 기준, 위치를 모르면 서울 기준
+  // 위치가 LOCATION_TIMEOUT_MS 안에 오지 않으면 서울 기준을 먼저 보여 주고, 위치를 찾으면 자동으로 바꾼다.
+  const weatherRunRef = useRef(0);
+
+  const showWeatherFor = async (here, reason, runId) => {
+    const lat = here ? here.lat : 37.5665;
+    const lon = here ? here.lon : 126.978;
+    const res = await fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weather_code&timezone=auto`
+    );
+    const data = await res.json();
+    if (runId !== weatherRunRef.current) return; // 그사이 새로고침을 다시 눌렀다
+    if (data && data.current) {
+      const cur = data.current;
+      const parsed = parseWeatherCode(cur.weather_code);
+      setWeatherData({
+        temp: Math.round(cur.temperature_2m * 10) / 10,
+        apparentTemp: Math.round(cur.apparent_temperature * 10) / 10,
+        weatherDesc: parsed.desc,
+        icon: parsed.icon,
+        city: here ? here.name : '서울특별시',
+        isGps: !!here,
+        locationReason: reason, // isGps가 false일 때 서울 기준인 이유 ('locating'이면 아직 찾는 중)
+        isLoading: false,
+        isLive: true, // 실제로 받아온 기온일 때만 AI에 보낸다
+      });
+    } else {
+      setWeatherData((prev) => ({ ...prev, isLoading: false }));
+    }
+  };
+
   const fetchRealtimeWeather = async () => {
+    const runId = ++weatherRunRef.current;
+    setWeatherData((prev) => ({ ...prev, isLoading: true }));
     try {
-      setWeatherData((prev) => ({ ...prev, isLoading: true }));
-      const { coords: here, reason } = await getUserLocation();
-      const lat = here ? here.lat : 37.5665;
-      const lon = here ? here.lon : 126.978;
-      const res = await fetch(
-        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weather_code&timezone=auto`
-      );
-      const data = await res.json();
-      if (data && data.current) {
-        const cur = data.current;
-        const parsed = parseWeatherCode(cur.weather_code);
-        setWeatherData({
-          temp: Math.round(cur.temperature_2m * 10) / 10,
-          apparentTemp: Math.round(cur.apparent_temperature * 10) / 10,
-          weatherDesc: parsed.desc,
-          icon: parsed.icon,
-          city: here ? here.name : '서울특별시',
-          isGps: !!here,
-          locationReason: reason, // isGps가 false일 때 서울 기준인 이유
-          isLoading: false,
-          isLive: true, // 실제로 받아온 기온일 때만 AI에 보낸다
-        });
+      const locating = getUserLocation();
+      const first = await Promise.race([
+        locating,
+        new Promise((resolve) => setTimeout(() => resolve(null), LOCATION_TIMEOUT_MS)),
+      ]);
+      if (first) {
+        await showWeatherFor(first.coords, first.reason, runId);
+        return;
+      }
+      // 위치가 늦다: 서울 기준을 먼저 보여 주고 계속 찾는다
+      await showWeatherFor(null, 'locating', runId);
+      const late = await locating;
+      if (runId !== weatherRunRef.current) return;
+      if (late.coords) {
+        await showWeatherFor(late.coords, null, runId);
       } else {
-        setWeatherData((prev) => ({ ...prev, isLoading: false }));
+        setWeatherData((prev) => ({ ...prev, locationReason: late.reason }));
       }
     } catch (err) {
       console.log('실시간 날씨 불러오기 오류:', err);
-      setWeatherData((prev) => ({ ...prev, isLoading: false }));
+      if (runId === weatherRunRef.current) setWeatherData((prev) => ({ ...prev, isLoading: false }));
     }
   };
 
@@ -1163,7 +1194,7 @@ export default function App() {
         <View style={styles.weatherBannerTop}>
           <View style={styles.weatherIconGroup}>
             <Text style={styles.weatherBigIcon}>{weatherData.icon}</Text>
-            <View>
+            <View style={styles.weatherTextCol}>
               <View style={styles.liveCityRow}>
                 <View style={styles.liveDot} />
                 <Text style={styles.weatherCityText}>{weatherTitle}</Text>
@@ -1902,14 +1933,22 @@ export default function App() {
 
           {currentBodyType.fromApi ? (
             /* 서버 결과: 수치 점수 없이 문장형 비율 */
-            currentBodyType.proportionRows.map(([label, value]) => (
-              <View key={label} style={styles.metricItem}>
-                <View style={styles.metricLabelRow}>
-                  <Text style={styles.metricLabel}>{label}</Text>
-                  <Text style={styles.metricValue}>{value}</Text>
+            /* 짧으면 한 줄(이름 ― 값), 길면 이름 아래 줄에 들여써서 보여 준다 (겹침 방지) */
+            currentBodyType.proportionRows.map(([label, value]) =>
+              String(value).length <= PROPORTION_INLINE_MAX ? (
+                <View key={label} style={styles.metricItem}>
+                  <View style={styles.metricLabelRow}>
+                    <Text style={styles.proportionLabel}>{label}</Text>
+                    <Text style={styles.proportionValueInline}>{value}</Text>
+                  </View>
                 </View>
-              </View>
-            ))
+              ) : (
+                <View key={label} style={styles.metricItem}>
+                  <Text style={styles.proportionLabel}>{label}</Text>
+                  <Text style={styles.proportionValueBlock}>{value}</Text>
+                </View>
+              )
+            )
           ) : (
           <>
           {/* (1) 상·하체 길이 비율 */}
@@ -2065,7 +2104,7 @@ export default function App() {
         <View style={styles.weatherGuideCard}>
           <View style={styles.weatherGuideTop}>
             <Text style={styles.weatherGuideIcon}>{weatherData.icon}</Text>
-            <View>
+            <View style={styles.weatherTextCol}>
               <Text style={styles.weatherGuideCity}>
                 {weatherData.isLive
                   ? `${weatherData.isGps ? '📍 ' : ''}${weatherData.city} 실시간 ${weatherData.temp}°C`
@@ -2702,6 +2741,12 @@ const styles = StyleSheet.create({
   weatherIconGroup: {
     flexDirection: 'row',
     alignItems: 'center',
+    // 긴 안내 문구가 새로고침 버튼을 밀어내지 않도록 남은 폭만 쓰고 줄바꿈한다
+    flex: 1,
+    marginRight: 8,
+  },
+  weatherTextCol: {
+    flex: 1,
   },
   weatherBigIcon: {
     fontSize: 28,
@@ -2710,6 +2755,7 @@ const styles = StyleSheet.create({
   liveCityRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     marginBottom: 2,
   },
   liveDot: {
@@ -2744,6 +2790,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   weatherRefreshBtn: {
+    flexShrink: 0,
     backgroundColor: 'rgba(255, 255, 255, 0.1)',
     paddingHorizontal: 10,
     paddingVertical: 5,
@@ -3908,6 +3955,29 @@ const styles = StyleSheet.create({
   metricValue: {
     fontSize: 13,
     fontWeight: '800',
+    color: '#14213D',
+  },
+  // 서버 결과의 문장형 비율 (어깨·허리·다리·얼굴형·피부 톤)
+  proportionLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#334155',
+    flexShrink: 0,
+    marginRight: 12,
+  },
+  proportionValueInline: {
+    flex: 1,
+    textAlign: 'right',
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#14213D',
+  },
+  proportionValueBlock: {
+    marginTop: 4,
+    paddingLeft: 12,
+    fontSize: 13,
+    lineHeight: 19,
+    fontWeight: '600',
     color: '#14213D',
   },
   metricValueHighlight: {
