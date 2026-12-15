@@ -25,15 +25,16 @@ export class ApiError extends Error {
 /**
  * 서버 주소.
  * 1) front/.env 의 EXPO_PUBLIC_API_URL (예: http://192.168.0.10:8080)
- * 2) 웹: 지금 연 주소의 호스트 + :8080
- *    (PC에서 http://localhost:8081 → http://localhost:8080,
- *     휴대폰 브라우저에서 http://192.168.0.10:8081 → http://192.168.0.10:8080. IP가 바뀌어도 다시 빌드할 필요 없음)
+ * 2) 웹 배포 빌드(docker web, nginx): 지금 연 주소 그대로. nginx가 /api를 Spring으로 넘긴다.
+ *    (http://localhost:8082, http://192.168.0.10:8082, https://xxx.ngrok-free.app 모두 다시 빌드할 필요 없음)
+ *    웹 개발 서버(npx expo start --web)는 프록시가 없어 연 주소의 호스트 + :8080
  * 3) 휴대폰(Expo Go): Expo 개발 서버를 띄운 PC의 IP + :8080 (같은 와이파이여야 함)
  */
 export function getApiBaseUrl() {
   const fromEnv = process.env.EXPO_PUBLIC_API_URL;
   if (fromEnv) return fromEnv.replace(/\/$/, '');
   if (Platform.OS === 'web') {
+    if (!__DEV__ && typeof window !== 'undefined' && window.location?.origin) return window.location.origin;
     const host = typeof window !== 'undefined' ? window.location?.hostname : '';
     return `http://${host || 'localhost'}:8080`;
   }
@@ -92,7 +93,15 @@ async function request(path, { method = 'GET', headers = {}, body, timeoutMs = D
   const baseUrl = getApiBaseUrl();
   let res;
   try {
-    res = await fetch(`${baseUrl}${path}`, { method, headers, body, signal: controller.signal });
+    // ngrok 무료 주소는 경고 HTML을 돌려줄 수 있다 → 이 헤더로 건너뛴다.
+    // ngrok 주소일 때만 붙인다(다른 주소에 붙이면 웹 개발 서버의 CORS 사전 확인에 걸린다).
+    const tunnelHeader = /ngrok/i.test(baseUrl) ? { 'ngrok-skip-browser-warning': '1' } : {};
+    res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { ...tunnelHeader, ...headers },
+      body,
+      signal: controller.signal,
+    });
   } catch (err) {
     // 개발 중 원인 확인용: 원래 오류(예: "Network request failed")를 Expo 터미널에 남긴다
     if (__DEV__) console.warn('[요청 실패]', method, path, err?.name, err?.message);

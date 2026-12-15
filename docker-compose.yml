@@ -40,15 +40,31 @@ services:
     build:
       context: ./front
       args:
-        # 비우면(기본) 웹을 연 주소의 호스트 + :8080으로 Spring을 부른다. 서버를 따로 둘 때만 지정한다.
+        # 비우면(기본) 웹을 연 주소 그대로 부르고 nginx가 /api를 Spring으로 넘긴다. 서버를 따로 둘 때만 지정한다.
         EXPO_PUBLIC_API_URL: ${EXPO_PUBLIC_API_URL:-}
     image: fitai/web:local
     depends_on:
       - back
     # 접속: 이 PC는 http://localhost:8082, 같은 와이파이의 휴대폰·다른 PC 브라우저는 http://<이 PC IP>:8082
-    #   웹은 연 주소의 호스트 + :8080으로 Spring을 부르고, Spring은 내부 IP(192.168.*, 10.*, 172.*) 웹을 허용한다.
-    #   https가 아니라 휴대폰 브라우저에서는 위치를 쓸 수 없어 날씨는 서울 기준이다.
+    #   nginx가 /api를 back(Spring)으로 넘겨서 웹은 연 주소 그대로 API를 부른다 (front/nginx.conf).
+    #   http 주소에서는 휴대폰 브라우저가 위치를 막아 날씨가 서울 기준이다 → 외부·위치까지는 아래 ngrok(https).
     #   8081은 Expo 개발 서버(npx expo start, Expo Go 접속용)가 쓰므로 웹은 8082로 연다.
     ports:
       - "8082:80"
     restart: unless-stopped
+
+  # 외부(LTE·다른 와이파이)에서 접속: ngrok 무료 고정 주소(https) → web. 평소 up에는 켜지지 않는다.
+  #   준비: 루트 .env에 NGROK_AUTHTOKEN=<ngrok 대시보드의 authtoken> (커밋 금지)
+  #   켜기: docker compose --profile tunnel up -d
+  #   주소: docker compose logs ngrok 에서 url=https://....ngrok-free.app
+  #   끄기: docker compose stop ngrok   (켜져 있는 동안 주소를 아는 누구나 분석을 돌릴 수 있다 → 시연 후 끈다)
+  ngrok:
+    image: ngrok/ngrok:3-alpine
+    profiles: ["tunnel"]
+    depends_on:
+      - web
+    command: ["http", "web:80", "--log", "stdout"]
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    # 토큰이 없거나 틀리면 계속 재시작하지 않고 멈춘다 (docker compose logs ngrok 으로 확인)
+    restart: on-failure:3
